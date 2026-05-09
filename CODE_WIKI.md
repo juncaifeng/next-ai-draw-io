@@ -1,51 +1,97 @@
 # Next AI Draw.io — Code Wiki
 
-> **项目名称**: next-ai-draw-io  
-> **版本**: 0.4.15  
-> **许可证**: Apache-2.0  
+> **项目名称**: next-ai-draw-io
+> **版本**: 0.4.15
+> **许可证**: Apache-2.0
 > **技术栈**: Next.js 16 + React 19 + TypeScript + Tailwind CSS 4 + Vercel AI SDK 6
 
 ---
 
 ## 目录
 
-1. [项目概述](#1-项目概述)
+1. [项目定位 (核心理念)](#1-项目定位-核心理念)
 2. [整体架构](#2-整体架构)
 3. [目录结构](#3-目录结构)
 4. [核心模块职责](#4-核心模块职责)
-   - 4.1 [前端页面层 (app/)](#41-前端页面层-app)
-   - 4.2 [API 路由层 (app/api/)](#42-api-路由层-appapi)
-   - 4.3 [组件层 (components/)](#43-组件层-components)
-   - 4.4 [上下文与状态 (contexts/)](#44-上下文与状态-contexts)
-   - 4.5 [自定义 Hooks (hooks/)](#45-自定义-hooks-hooks)
-   - 4.6 [核心库 (lib/)](#46-核心库-lib)
-   - 4.7 [MCP Server (packages/mcp-server/)](#47-mcp-server-packagesmcp-server)
-   - 4.8 [Electron 桌面端 (electron/)](#48-electron-桌面端-electron)
-   - 4.9 [国际化 (lib/i18n/)](#49-国际化-libi18n)
 5. [关键类与函数说明](#5-关键类与函数说明)
 6. [数据流与交互流程](#6-数据流与交互流程)
 7. [依赖关系图](#7-依赖关系图)
-8. [AI Provider 体系](#8-ai-provider-体系)
+8. [Agent 工具接口体系](#8-agent-工具接口体系)
 9. [项目运行方式](#9-项目运行方式)
 10. [部署方式](#10-部署方式)
 11. [测试体系](#11-测试体系)
 
 ---
 
-## 1. 项目概述
+## 1. 项目定位 (核心理念)
 
-**Next AI Draw.io** 是一个基于 AI 驱动的图表创建工具，用户通过自然语言对话即可创建、修改和增强 draw.io 图表。项目集成了 20+ AI 提供商（OpenAI、Anthropic、Google、AWS Bedrock 等），支持多语言、桌面端、MCP 协议，并提供 VLM 视觉验证机制确保图表质量。
+### 1.1 当前定位的问题
 
-**核心能力**:
-- LLM 驱动的图表生成与编辑（通过 draw.io XML）
-- 图片/PDF 上传并自动转换为图表
-- AI 推理过程展示（支持 o1/o3、Gemini、Claude 等推理模型）
-- 图表历史版本管理
-- 交互式聊天界面
-- 云架构图专用支持（AWS、GCP、Azure）
-- 动画连接器
-- MCP Server 支持（Claude Desktop、Cursor 等）
-- Electron 桌面应用
+> ❌ **错误的定位**: 「AI 驱动的图表创建工具」—— 强调 LLM 的能力，将 Agent 视为附属功能。
+
+这个定位导致：
+- System Prompt 过于复杂（~1900-4400 tokens），成为 Prompt 工程实验场
+- MCP Server 被降级为「附加功能」
+- 项目核心价值绑定在 Prompt 效果上，Prompt 退步 = 产品退步
+- 工具接口缺乏标准化，Agent 难以可靠调用
+
+### 1.2 正确的定位
+
+> ✅ **正确的定位**: 「面向 Agent 的图表工具平台」—— 提供标准化的图表管理工具，让任何 Agent 都能可靠地创建、编辑、查询和导出图表。
+
+这个定位的核心转变：
+
+| 维度 | 错误定位 | 正确定位 |
+|------|----------|----------|
+| **核心价值** | Prompt 效果 | 工具可靠性 |
+| **Agent 角色** | 附属功能 | 第一公民 (First-class Citizen) |
+| **System Prompt** | ~2000 tokens 指令 | 最小必要说明 (~100-200 tokens) |
+| **工具接口** | 自然语言友好 | 结构化、确定性 |
+| **失败处理** | 重试 Prompt | 明确的错误码和恢复策略 |
+| **评估指标** | 「图表好不好看」 | 「工具调用成功率」 |
+| **Web UI** | 核心产品 | Agent 之外的消费者之一 |
+
+### 1.3 架构哲学
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                     任意 Agent (Any Agent)                      │
+│   Claude / Cursor / CoPilot / 自主 Agent / 工作流引擎 ...      │
+└───────────────────────────────┬─────────────────────────────────┘
+                                │ MCP Protocol / HTTP / WebSocket
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                 图表工具平台 (Diagram Tool Platform)              │
+│                                                                 │
+│   ┌─────────────────────────────────────────────────────────┐   │
+│   │           标准化工具接口 (Standardized Tool API)       │   │
+│   │   create / read / update / delete / export / history   │   │
+│   └─────────────────────────────────────────────────────────┘   │
+│                              │                                  │
+│   ┌──────────────────────────┴──────────────────────────────┐   │
+│   │              会话与状态管理层 (Session & State)          │   │
+│   │   XML 存储 / 版本历史 / 并发控制 / 冲突解决              │   │
+│   └────────────────────────────────────────────────────────┘   │
+│                              │                                  │
+│   ┌──────────────────────────┴──────────────────────────────┐   │
+│   │              渲染与展示层 (Render & Display)             │   │
+│   │   Draw.io 引擎 / SVG 导出 / 缩略图 / 预览               │   │
+│   └────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────┘
+                                ▲
+                                │ Web UI (其中一个消费者)
+                    ┌───────────┴───────────┐
+                    │   用户直接操作界面      │
+                    │   (非核心，但有价值)   │
+                    └───────────────────────┘
+```
+
+**核心原则**：
+1. **协议优先**: MCP 是第一公民，其他协议 (HTTP API) 作为补充
+2. **工具确定性**: 每个工具调用有明确的成功/失败条件和错误码
+3. **最小 Prompt**: System Prompt 只告诉 Agent 工具在哪、怎么用，不教它「怎么画图」
+4. **状态隔离**: 每个 Agent/Session 有独立的图表上下文
+5. **幂等性**: 相同调用产生相同结果（或明确的幂等错误）
 
 ---
 
@@ -53,58 +99,62 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                        客户端 (Browser)                         │
-│  ┌──────────────────────┐  ┌──────────────────────────────────┐ │
-│  │   Draw.io Editor     │  │        Chat Panel               │ │
-│  │   (react-drawio)     │  │  ┌────────────────────────────┐ │ │
-│  │                      │  │  │  ChatInput / ChatMessages  │ │ │
-│  │  - 图表渲染          │  │  │  ModelSelector             │ │ │
-│  │  - XML 加载/导出     │  │  │  SettingsDialog            │ │ │
-│  │  - 自动保存          │  │  │  ToolCallCard              │ │ │
-│  │                      │  │  │  ValidationCard            │ │ │
-│  └──────────────────────┘  │  └────────────────────────────┘ │ │
-│           │                └──────────────┬───────────────────┘ │
-│           │                               │                     │
-│  ┌────────┴───────────────────────────────┴──────────────────┐ │
-│  │              DiagramContext (React Context)                │ │
-│  │   chartXML / loadDiagram / handleExport / diagramHistory  │ │
-│  └──────────────────────────┬───────────────────────────────┘ │
-│                             │ useChat (Vercel AI SDK)          │
-│                             ▼                                   │
-└─────────────────────────────────────────────────────────────────┘
-                              │ HTTP POST
-                              ▼
+│                    Agent 层 (Any Agent)                         │
+│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
+│  │ Claude   │  │ Cursor   │  │ CoPilot  │  │ Custom Agent │  │
+│  │ Desktop  │  │ Composer │  │ 集成     │  │ (任意 LLM)   │  │
+│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └──────┬───────┘  │
+└───────┼─────────────┼─────────────┼───────────────┼───────────┘
+        │             │             │               │
+        │ MCP         │ MCP         │ MCP           │ HTTP/MCP
+        ▼             ▼             ▼               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                     服务端 (Next.js API Routes)                  │
+│                      MCP Server 层                              │
 │  ┌────────────────────────────────────────────────────────────┐ │
-│  │  /api/chat  (核心聊天路由)                                  │ │
-│  │  1. 访问码验证 → 2. 配额检查 → 3. 文件验证 → 4. 缓存检查  │ │
-│  │  5. AI Provider 初始化 → 6. System Prompt 组装             │ │
-│  │  7. streamText() 流式调用 → 8. Tool 定义与执行             │ │
-│  │     - display_diagram (客户端工具)                          │ │
-│  │     - edit_diagram (客户端工具)                             │ │
-│  │     - append_diagram (客户端工具)                           │ │
-│  │     - get_shape_library (服务端工具)                        │ │
+│  │  MCP Protocol (StdioServerTransport)                     │ │
+│  │  • start_session   → 启动会话，打开浏览器预览              │ │
+│  │  • create_diagram  → 创建/全量替换图表                     │ │
+│  │  • edit_diagram    → 增量编辑图表 (add/update/delete)    │ │
+│  │  • get_diagram     → 查询当前图表 XML                      │ │
+│  │  • export_diagram  → 导出为文件 (.drawio/.png/.svg)       │ │
+│  │  • get_shape_library → 获取形状库文档                       │ │
 │  └────────────────────────────────────────────────────────────┘ │
-│  ┌──────────────────┐  ┌──────────────────┐                    │
-│  │ /api/config      │  │ /api/validate-*  │                    │
-│  │ /api/parse-url   │  │ /api/log-*       │                    │
-│  │ /api/server-models│ │ /api/verify-*    │                    │
-│  └──────────────────┘  └──────────────────┘                    │
-│                                                                 │
+│                              │                                   │
+│                    HTTP (可选，浏览器同步)                       │
+│                              ▼                                   │
 │  ┌────────────────────────────────────────────────────────────┐ │
-│  │              AI Provider 层 (ai-providers.ts)              │ │
-│  │  20+ Provider: OpenAI / Anthropic / Google / Bedrock /    │ │
-│  │  Azure / Ollama / DeepSeek / OpenRouter / SiliconFlow ... │ │
+│  │               嵌入式 HTTP 服务器 (Node.js)                   │ │
+│  │  • 浏览器状态同步 (WebSocket/轮询)                          │ │
+│  │  • 文件导出服务 (PNG/SVG base64 编码)                       │ │
+│  │  • 独立运行模式 (不依赖 Next.js)                           │ │
 │  └────────────────────────────────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────┘
-                              │
-              ┌───────────────┼───────────────┐
-              ▼               ▼               ▼
-        ┌──────────┐   ┌──────────┐   ┌──────────────┐
-        │ AI APIs  │   │ DynamoDB │   │   Langfuse   │
-        │ (各LLM)  │   │ (配额)   │   │  (可观测性)  │
-        └──────────┘   └──────────┘   └──────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      图表核心层 (lib/)                           │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────┐  │
+│  │  XML 操作模块     │  │  会话管理模块     │  │ 验证/修复模块 │  │
+│  │  • diagram-ops    │  │  • session-store │  │ • validate   │  │
+│  │  • XML schema     │  │  • IndexedDB      │  │ • repair     │  │
+│  └──────────────────┘  └──────────────────┘  └──────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      渲染层 (Draw.io)                           │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────┐  │
+│  │ react-drawio     │  │ 离线 Draw.io     │  │ SVG 导出    │  │
+│  │ (Web 版本)       │  │ (Electron 内嵌)  │  │ 缩略图生成  │  │
+│  └──────────────────┘  └──────────────────┘  └──────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+                                ▲
+                                │ Web UI (消费者之一)
+                    ┌───────────┴───────────┐
+                    │                       │
+                    │  Next.js App Router   │
+                    │  (多语言/主题/配置)    │
+                    └───────────────────────┘
 ```
 
 ---
@@ -113,86 +163,39 @@
 
 ```
 next-ai-draw-io/
-├── app/                          # Next.js App Router 页面与 API
+├── app/                          # Next.js App Router (Web UI 消费者)
 │   ├── [lang]/                   # 国际化动态路由
 │   │   ├── layout.tsx            # 根布局 (字体/SEO/Provider)
-│   │   ├── page.tsx              # 主页 (Draw.io + ChatPanel)
-│   │   └── about/                # 关于页面 (多语言)
-│   ├── api/                      # API 路由
-│   │   ├── chat/route.ts         # 核心: AI 聊天流式接口
+│   │   └── page.tsx              # 主页 (Draw.io + ChatPanel)
+│   ├── api/                      # API 路由 (辅助功能)
+│   │   ├── chat/route.ts         # ⚠️ Web UI 专用聊天接口
 │   │   ├── config/route.ts       # 前端配置获取
-│   │   ├── validate-diagram/     # 图表验证
-│   │   ├── validate-model/       # 模型验证
+│   │   ├── validate-diagram/     # VLM 验证 (Web UI 用)
 │   │   ├── server-models/        # 服务端模型列表
 │   │   ├── parse-url/            # URL 内容解析
-│   │   ├── log-feedback/         # 反馈日志
-│   │   ├── log-save/             # 保存日志 (Langfuse)
-│   │   └── verify-access-code/   # 访问码验证
-│   ├── globals.css               # 全局样式
-│   ├── manifest.ts               # PWA manifest
-│   ├── robots.ts                 # SEO robots
-│   └── sitemap.ts                # SEO sitemap
-├── components/                   # React 组件
-│   ├── chat/                     # 聊天相关组件
-│   │   ├── ChatLobby.tsx         # 聊天大厅
-│   │   ├── TemplatePanel.tsx     # 模板面板
-│   │   ├── TemplateCreateDialog.tsx
-│   │   ├── TemplateEditDialog.tsx
-│   │   ├── ToolCallCard.tsx      # 工具调用卡片
-│   │   ├── ValidationCard.tsx    # VLM 验证卡片
-│   │   └── types.ts              # 聊天类型定义
-│   ├── ai-elements/              # AI 相关 UI 元素
-│   │   ├── model-selector.tsx    # 模型选择器
-│   │   ├── reasoning.tsx         # 推理过程展示
-│   │   └── shimmer.tsx           # 加载动画
-│   ├── ui/                       # 通用 UI 组件 (shadcn/ui)
-│   ├── chat-panel.tsx            # 聊天面板主组件
-│   ├── chat-input.tsx            # 聊天输入框
-│   ├── chat-message-display.tsx  # 消息展示
-│   ├── chat-example-panel.tsx    # 示例面板
-│   ├── code-block.tsx            # 代码块渲染
-│   ├── settings-dialog.tsx       # 设置对话框
-│   ├── model-config-dialog.tsx   # 模型配置对话框
-│   ├── history-dialog.tsx        # 历史记录对话框
-│   ├── save-dialog.tsx           # 保存对话框
-│   └── ...                       # 其他组件
+│   │   ├── log-*/               # Langfuse 日志
+│   │   └── verify-*/             # 访问码验证
+│   └── globals.css
+├── components/                   # React 组件 (Web UI 消费者)
+│   ├── chat-panel.tsx            # 聊天面板
+│   ├── chat/                     # 聊天子组件
+│   └── ui/                       # 通用 UI (shadcn/ui)
 ├── contexts/
-│   └── diagram-context.tsx       # 图表上下文 (全局状态)
+│   └── diagram-context.tsx        # 图表上下文 (前端状态)
 ├── hooks/                        # 自定义 Hooks
-│   ├── use-diagram-tool-handlers.ts  # 图表工具处理
-│   ├── use-dictionary.ts         # 国际化字典
-│   ├── use-model-config.ts       # 模型配置管理
-│   ├── use-session-manager.ts    # 会话管理
-│   └── use-validate-diagram.ts   # VLM 图表验证
-├── lib/                          # 核心库
-│   ├── ai-providers.ts           # AI Provider 工厂
-│   ├── system-prompts.ts         # 系统 Prompt 管理
-│   ├── chat-helpers.ts           # 聊天辅助函数
-│   ├── diagram-validator.ts      # 图表验证器
-│   ├── validation-schema.ts      # 验证 Schema (Zod)
-│   ├── validation-prompts.ts     # 验证 Prompt
-│   ├── session-storage.ts        # IndexedDB 会话存储
-│   ├── storage.ts                # localStorage 键管理
-│   ├── cached-responses.ts       # 缓存响应
-│   ├── server-model-config.ts    # 服务端模型配置
-│   ├── dynamo-quota-manager.ts   # DynamoDB 配额管理
-│   ├── langfuse.ts               # Langfuse 可观测性
-│   ├── ssrf-protection.ts        # SSRF 防护
-│   ├── pdf-utils.ts              # PDF 处理工具
-│   ├── url-utils.ts              # URL 解析工具
-│   ├── template-storage.ts       # 模板存储
-│   ├── user-id.ts                # 用户 ID 生成
-│   ├── base-path.ts              # 基础路径工具
-│   ├── use-file-processor.tsx    # 文件处理 Hook
-│   ├── use-quota-manager.tsx     # 配额管理 Hook
-│   ├── utils.ts                  # 通用工具函数
-│   └── i18n/                     # 国际化
-│       ├── config.ts             # i18n 配置
-│       ├── dictionaries.ts       # 字典加载
-│       ├── utils.ts              # i18n 工具
-│       └── dictionaries/         # 翻译文件 (en/zh/ja/zh-Hant)
+│   ├── use-diagram-tool-handlers.ts  # 工具处理 (前端用)
+│   ├── use-session-manager.ts     # 会话管理
+│   └── ...
+├── lib/                          # ⭐ 图表核心层
+│   ├── ai-providers.ts           # ⚠️ Web UI 专用 (MCP 不需要)
+│   ├── system-prompts.ts          # ⚠️ Web UI 专用 (MCP 不需要)
+│   ├── diagram-validator.ts       # XML 验证
+│   ├── validation-schema.ts      # 验证 Schema
+│   ├── session-storage.ts         # IndexedDB 会话存储
+│   ├── utils.ts                   # 图表操作工具 (applyDiagramOperations)
+│   └── ...
 ├── packages/
-│   ├── mcp-server/               # MCP Server 独立包
+│   ├── mcp-server/               # ⭐⭐⭐ 核心：MCP Server
 │   │   └── src/
 │   │       ├── index.ts          # MCP 入口 (工具注册)
 │   │       ├── http-server.ts    # 嵌入式 HTTP 服务器
@@ -200,592 +203,480 @@ next-ai-draw-io/
 │   │       ├── xml-validation.ts # XML 验证
 │   │       ├── history.ts        # 操作历史
 │   │       └── logger.ts         # 日志
-│   └── claude-plugin/            # Claude 插件配置
+│   └── claude-plugin/            # Claude Desktop 配置
 ├── electron/                     # Electron 桌面端
-│   ├── main/                     # 主进程
-│   │   ├── index.ts              # 入口
-│   │   ├── window-manager.ts     # 窗口管理
-│   │   ├── next-server.ts        # Next.js 服务器
-│   │   ├── ipc-handlers.ts       # IPC 通信
-│   │   ├── config-manager.ts     # 配置管理
-│   │   ├── env-loader.ts         # 环境变量加载
-│   │   ├── port-manager.ts       # 端口管理
-│   │   ├── proxy-manager.ts      # 代理管理
-│   │   ├── settings-window.ts    # 设置窗口
-│   │   ├── app-menu.ts           # 应用菜单
-│   │   └── menu-i18n.ts          # 菜单国际化
-│   ├── preload/                  # 预加载脚本
-│   ├── settings/                 # 设置页面
-│   └── electron-builder.yml      # 打包配置
-├── edge-functions/               # Edge Functions (Cloudflare)
-│   └── api/edgeai/chat/completions.ts
-├── docs/                         # 文档
-│   ├── shape-libraries/          # draw.io 形状库文档 (30+)
-│   ├── cn/                       # 中文文档
-│   ├── en/                       # 英文文档
-│   └── ja/                       # 日文文档
-├── tests/                        # 测试
-│   ├── e2e/                      # E2E 测试 (Playwright)
-│   └── unit/                     # 单元测试 (Vitest)
-├── public/                       # 静态资源
-├── scripts/                      # 构建脚本
-├── resources/                    # Electron 资源
-├── next.config.ts                # Next.js 配置
-├── tsconfig.json                 # TypeScript 配置
-├── package.json                  # 项目依赖
-├── Dockerfile                    # Docker 构建
-├── docker-compose.yml            # Docker Compose
-├── vitest.config.mts             # Vitest 配置
-├── playwright.config.ts          # Playwright 配置
-├── biome.json                    # Biome Lint 配置
-├── wrangler.jsonc                # Cloudflare Workers 配置
-├── vercel.json                   # Vercel 部署配置
-└── open-next.config.ts           # OpenNext Cloudflare 配置
+│   ├── main/                    # 主进程
+│   ├── preload/                 # 预加载脚本
+│   └── settings/                # 设置页面
+├── edge-functions/              # Edge Functions (Cloudflare)
+├── docs/                        # 文档
+│   └── shape-libraries/        # draw.io 形状库文档
+├── tests/                       # 测试
+│   ├── e2e/                    # E2E 测试 (Playwright)
+│   └── unit/                   # 单元测试 (Vitest)
+├── public/                     # 静态资源
+├── scripts/                    # 构建脚本
+├── next.config.ts
+├── package.json
+├── Dockerfile
+└── CODE_WIKI.md               # 本文档
 ```
 
 ---
 
 ## 4. 核心模块职责
 
-### 4.1 前端页面层 (app/)
+### 4.1 MCP Server (packages/mcp-server/) — ⭐ 核心
 
-#### `[lang]/layout.tsx` — 根布局
-- 加载字体 (Plus Jakarta Sans + JetBrains Mono)
-- 国际化路由参数处理 (`generateStaticParams`)
-- SEO 元数据生成 (`generateMetadata`)，支持 en/zh/ja/zh-Hant
-- 注入 JSON-LD 结构化数据
-- 包裹 `DictionaryProvider` 和 `DiagramProvider` 上下文
-- 条件加载 Google Analytics
+这是项目的**真正核心**，为 Agent 提供标准化的图表工具接口。
 
-#### `[lang]/page.tsx` — 主页面
-- 使用 `react-drawio` 组件渲染 Draw.io 编辑器
-- 使用 `react-resizable-panels` 实现左右分栏布局
-- 管理主题切换 (dark/light)、Draw.io UI 模式 (min/sketch)
-- 检测 Electron 环境，自动切换离线 Draw.io 资源
-- 检测 IndexedDB 可用性，控制持久化行为
-- 响应式布局 (移动端上下分栏，桌面端左右分栏)
-- 键盘快捷键 (Ctrl+B 切换面板)
+#### `index.ts` — MCP 工具注册
 
-### 4.2 API 路由层 (app/api/)
+| 工具名称 | 类型 | 说明 |
+|----------|------|------|
+| `start_session` | 无参数 | 启动会话，启动嵌入式 HTTP 服务器，打开浏览器预览 |
+| `create_diagram` | 必需: `xml` | 创建新图表（全量替换），接受完整 mxGraphModel XML |
+| `edit_diagram` | 必需: `operations[]` | 增量编辑，基于 ID 的 add/update/delete 操作 |
+| `get_diagram` | 无参数 | 获取当前图表 XML（含浏览器最新状态） |
+| `export_diagram` | 必需: `path`, 可选: `format` | 导出为文件 (.drawio/.png/.svg) |
+| `get_shape_library` | 必需: `library` | 获取形状库文档 (aws4/azure2/gcp2 等) |
 
-#### `chat/route.ts` — 核心 AI 聊天接口 ⭐
-这是整个项目最核心的文件，处理流程如下：
+#### `diagram-operations.ts` — 图表操作引擎
 
-1. **访问码验证**: 检查 `ACCESS_CODE_LIST` 环境变量
-2. **配额检查**: 通过 DynamoDB 检查请求/Token/TPM 限制
-3. **文件验证**: 检查上传文件数量 (≤5) 和大小 (≤2MB)
-4. **缓存检查**: 首条消息 + 空图表时查找缓存响应
-5. **Provider 解析**: 从请求头读取客户端覆盖配置，或使用服务端环境变量
-6. **System Prompt 组装**: 根据模型类型选择默认/扩展 Prompt，支持自定义指令和最小样式模式
-7. **消息处理**: 转换 UIMessage → ModelMessage，替换历史 XML 为占位符，过滤无效工具调用
-8. **Prompt Caching**: 为 Bedrock Claude 模型添加缓存断点
-9. **流式调用**: 使用 Vercel AI SDK `streamText()` 进行流式生成
-10. **Tool 定义**: 注册 4 个工具 (display_diagram / edit_diagram / append_diagram / get_shape_library)
-11. **JSON 修复**: `experimental_repairToolCall` 使用 `jsonrepair` 修复截断的 JSON
-12. **错误处理**: 分类处理 APICallError / LoadAPIKeyError / 通用错误，防止泄露敏感信息
-13. **可观测性**: Langfuse 追踪 + Token 用量记录
+```typescript
+// 核心函数：applyDiagramOperations(xml, operations)
+type DiagramOperation = {
+  operation: "update" | "add" | "delete"
+  cell_id: string
+  new_xml?: string  // update/add 时必需
+}
 
-#### 其他 API 路由
+// 返回结果
+type ApplyResult = {
+  result: string    // 操作后的 XML
+  errors: Array<{
+    type: string
+    cellId: string
+    message: string
+  }>
+}
+```
 
-| 路由 | 职责 |
+**设计原则**：
+- **原子性**: 每个操作要么完全成功，要么报告具体错误
+- **确定性**: 相同输入产生相同输出
+- **可组合**: 批量操作一次提交
+- **自动级联**: delete 操作自动删除子元素和关联边
+
+#### `http-server.ts` — 嵌入式 HTTP 服务器
+
+- 不依赖 Next.js，独立运行
+- 提供浏览器同步接口（状态推送/拉取）
+- 提供文件导出服务（base64 编码 PNG/SVG）
+- 支持多会话管理
+
+#### `xml-validation.ts` — XML 验证与修复
+
+- 验证 mxGraphModel 结构完整性
+- 自动修复常见问题：
+  - 属性重复
+  - 无效实体编码
+  - 嵌套 mxCell 扁平化
+  - ID 冲突检测
+
+#### `history.ts` — 操作历史
+
+- 每个操作前保存当前状态快照
+- 支持回滚到任意历史版本
+- 限制历史深度防止内存膨胀
+
+### 4.2 图表核心层 (lib/)
+
+#### `utils.ts` — 图表操作工具
+
+| 函数 | 说明 |
 |------|------|
-| `/api/config` | 返回前端配置 (配额限制等) |
-| `/api/validate-diagram` | VLM 图表视觉验证 |
-| `/api/validate-model` | 验证模型是否可用 |
-| `/api/server-models` | 返回服务端配置的模型列表 |
-| `/api/parse-url` | 解析 URL 内容 (文章提取) |
-| `/api/log-feedback` | 记录用户反馈到 Langfuse |
-| `/api/log-save` | 记录保存事件到 Langfuse |
-| `/api/verify-access-code` | 验证访问码 |
+| `applyDiagramOperations(xml, ops)` | 应用图表操作 |
+| `validateAndFixXml(xml)` | 验证并修复 XML |
+| `isMxCellXmlComplete(xml)` | 检查 XML 是否完整（截断检测） |
+| `extractCompleteMxCells(xml)` | 提取完整 mxCell 元素 |
+| `wrapWithMxFile(xml)` | 包装 mxCell 为完整 mxfile |
+| `extractDiagramXML(svg)` | 从 SVG 提取图表 XML |
+| `isRealDiagram(xml)` | 判断是否为真实图表（非空模板） |
 
-### 4.3 组件层 (components/)
+#### `session-storage.ts` — 会话存储
 
-#### `chat-panel.tsx` — 聊天面板主组件 ⭐
-- 管理完整的聊天交互生命周期
-- 集成 `useChat` (Vercel AI SDK) 进行消息收发
-- 管理文件上传 (图片/PDF/文本)
-- 管理 URL 输入解析
-- 会话持久化 (IndexedDB)
-- XML 快照管理 (每条消息保存图表状态)
-- 自动重试机制 (工具错误/截断续传)
-- VLM 验证状态管理
-- 缓存响应匹配
-- 消息编辑/重新生成
-
-#### `chat/` 子目录
-| 组件 | 职责 |
-|------|------|
-| `ChatLobby.tsx` | 聊天大厅/欢迎界面 |
-| `TemplatePanel.tsx` | 模板选择面板 |
-| `TemplateCreateDialog.tsx` | 创建模板对话框 |
-| `TemplateEditDialog.tsx` | 编辑模板对话框 |
-| `ToolCallCard.tsx` | 工具调用结果展示 (XML 预览) |
-| `ValidationCard.tsx` | VLM 验证进度/结果展示 |
-| `types.ts` | 图表操作类型定义 (`DiagramOperation`) |
-
-#### `ai-elements/` 子目录
-| 组件 | 职责 |
-|------|------|
-| `model-selector.tsx` | AI 模型下拉选择器 |
-| `reasoning.tsx` | AI 推理/思考过程展示 |
-| `shimmer.tsx` | 加载骨架屏动画 |
-
-#### `ui/` 子目录
-基于 shadcn/ui 的通用 UI 组件库：alert-dialog, button, collapsible, command, dialog, input, label, popover, resizable, scroll-area, select, switch, textarea, tooltip
-
-### 4.4 上下文与状态 (contexts/)
-
-#### `diagram-context.tsx` — DiagramProvider ⭐
-全局图表状态管理，提供以下能力：
-
-| 方法/属性 | 说明 |
-|-----------|------|
-| `chartXML` | 当前图表 XML 状态 |
-| `latestSvg` | 最新 SVG 快照 |
-| `diagramHistory` | 图表历史版本 (≤20 条) |
-| `loadDiagram(xml)` | 加载图表 (含 XML 验证与自动修复) |
-| `handleExport()` | 导出图表为 SVG (保存历史) |
-| `handleExportWithoutHistory()` | 导出图表 (不保存历史) |
-| `saveDiagramToFile()` | 保存图表为文件 (.drawio/.svg/.png) |
-| `getThumbnailSvg()` | 获取缩略图 SVG |
-| `captureValidationPng()` | 捕获 PNG 用于 VLM 验证 |
-| `clearDiagram()` | 清空图表 |
-| `isDrawioReady` | Draw.io 是否加载完成 |
-| `drawioRef` | Draw.io 组件引用 |
-
-### 4.5 自定义 Hooks (hooks/)
-
-| Hook | 文件 | 职责 |
-|------|------|------|
-| `useDiagramToolHandlers` | `use-diagram-tool-handlers.ts` | 处理 AI 工具调用 (display/edit/append_diagram)，含 VLM 验证重试逻辑 |
-| `useDictionary` | `use-dictionary.ts` | 获取当前语言的国际化字典 |
-| `useModelConfig` | `use-model-config.ts` | 管理 AI 模型配置 (Provider/API Key/模型选择) |
-| `useSessionManager` | `use-session-manager.ts` | 管理聊天会话 (IndexedDB CRUD/切换/删除) |
-| `useValidateDiagram` | `use-validate-diagram.ts` | VLM 图表视觉验证 |
-
-### 4.6 核心库 (lib/)
-
-#### `ai-providers.ts` — AI Provider 工厂 ⭐
-- 支持 20+ AI Provider 的统一接口
-- `getAIModel(overrides)`: 根据 Provider 名称创建对应的 AI SDK 模型实例
-- `buildProviderOptions()`: 构建 Provider 特定选项 (推理配置/思考预算等)
-- `resolveBaseURL()`: 安全解析 Base URL (防止 SSRF)
-- `resolveApiKey()`: 解析 API Key (支持多 Key 负载均衡)
-- `supportsPromptCaching()`: 检查模型是否支持 Prompt 缓存
-- `supportsImageInput()`: 检查模型是否支持图片输入
-- `detectProvider()`: 自动检测已配置的 Provider
-
-#### `system-prompts.ts` — 系统 Prompt 管理
-- `DEFAULT_SYSTEM_PROMPT`: 默认系统提示词 (~1900 tokens)
-- `EXTENDED_SYSTEM_PROMPT`: 扩展系统提示词 (~4400 tokens，用于 Opus 4.5/Haiku 4.5)
-- `MINIMAL_STYLE_INSTRUCTION`: 最小样式模式指令
-- `getSystemPrompt(modelId, minimalStyle)`: 根据模型和样式偏好返回合适的 Prompt
-
-#### `chat-helpers.ts` — 聊天辅助函数
-- `validateFileParts()`: 验证上传文件 (数量 ≤5，大小 ≤2MB)
-- `isMinimalDiagram()`: 判断图表是否为空模板
-- `replaceHistoricalToolInputs()`: 将历史工具调用中的 XML 替换为占位符以节省 Token
-
-#### `session-storage.ts` — IndexedDB 会话存储
-- 基于 `idb` 库的 IndexedDB 封装
-- 数据库名: `next-ai-drawio`，版本: 2
+- IndexedDB 持久化
+- 数据库: `next-ai-drawio`，版本: 2
 - 最大会话数: 50
-- 支持从 localStorage 迁移到 IndexedDB
-- 存储: 消息、XML 快照、图表 XML、缩略图、图表历史
+- 支持迁移 (localStorage → IndexedDB)
 
-#### `diagram-validator.ts` — 图表验证器
-- `formatValidationFeedback()`: 格式化 VLM 验证反馈
-- 按严重性分组 (critical/warning)
-- 生成修复建议
+### 4.3 Web UI 消费者 (app/ & components/)
 
-#### `dynamo-quota-manager.ts` — DynamoDB 配额管理
-- 请求配额 / Token 配额 / TPM (每分钟 Token) 限制
-- 仅在设置 `DYNAMODB_QUOTA_TABLE` 环境变量时启用
-- 支持自定义日请求/Token/TPM 限制
+> ⚠️ **重要**: Web UI 是平台的一个消费者，不是平台本身。
 
-#### `langfuse.ts` — Langfuse 可观测性
-- 追踪 AI 调用链 (Trace/Span)
-- 记录输入/输出/Token 用量
-- 条件启用 (需配置 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`)
+| 模块 | 说明 | 与 MCP 的关系 |
+|------|------|---------------|
+| `app/api/chat/route.ts` | 聊天接口 | Web UI 专用，MCP 不需要 |
+| `lib/ai-providers.ts` | AI Provider | Web UI 专用，MCP 不需要 |
+| `lib/system-prompts.ts` | System Prompt | Web UI 专用，MCP 不需要 |
+| `components/chat-panel.tsx` | 聊天 UI | Web UI 专用 |
+| `components/chat/` | 聊天子组件 | Web UI 专用 |
+| `contexts/diagram-context.tsx` | 图表状态 | 与 MCP 共享核心逻辑 |
 
-#### `ssrf-protection.ts` — SSRF 防护
-- 验证 URL 是否指向私有/内部网络
-- 防止服务端请求伪造攻击
+### 4.4 Electron 桌面端 (electron/)
 
-#### `pdf-utils.ts` — PDF 处理
-- 使用 `unpdf` 提取 PDF 文本
-- 支持文本文件读取
-- 最大提取字符数: 150,000
-
-#### `server-model-config.ts` — 服务端模型配置
-- 从 `AI_MODELS_CONFIG` 环境变量或 `ai-models.json` 文件加载
-- 支持多模型、多 API Key 负载均衡
-- `findServerModelById()`: 按 ID 查找服务端模型
-
-### 4.7 MCP Server (packages/mcp-server/)
-
-独立的 npm 包 `@next-ai-drawio/mcp-server`，允许 AI Agent (Claude Desktop、Cursor 等) 通过 MCP 协议创建和编辑图表。
-
-**注册的工具**:
-| 工具 | 说明 |
-|------|------|
-| `start_session` | 启动会话，打开浏览器预览 |
-| `create_new_diagram` | 从 XML 创建新图表 (全量替换) |
-| `edit_diagram` | 基于 ID 的增量编辑 (add/update/delete) |
-| `get_diagram` | 获取当前图表 XML (含浏览器最新状态) |
-| `export_diagram` | 导出图表为文件 (.drawio/.png/.svg) |
-
-**架构特点**:
-- 使用嵌入式 HTTP 服务器实现浏览器实时同步
-- 通过 `linkedom` 提供 DOM polyfill 用于 XML 操作
-- 强制工作流: `edit_diagram` 前必须先调用 `get_diagram`
-- 操作历史记录与回滚支持
-
-### 4.8 Electron 桌面端 (electron/)
-
-| 模块 | 文件 | 职责 |
-|------|------|------|
-| 入口 | `main/index.ts` | 应用启动、单实例锁、环境变量加载 |
-| 窗口管理 | `main/window-manager.ts` | BrowserWindow 创建与管理 |
-| Next.js 服务 | `main/next-server.ts` | 生产模式下启动 Next.js standalone 服务器 |
-| IPC 通信 | `main/ipc-handlers.ts` | 主进程与渲染进程通信 |
-| 配置管理 | `main/config-manager.ts` | 预设环境变量管理 |
-| 环境变量 | `main/env-loader.ts` | .env 文件加载 |
-| 端口管理 | `main/port-manager.ts` | 自动寻找可用端口 |
-| 代理管理 | `main/proxy-manager.ts` | HTTP 代理配置 |
-| 设置窗口 | `main/settings-window.ts` | 独立设置窗口 |
-| 应用菜单 | `main/app-menu.ts` | 原生菜单栏 |
-| 预加载 | `preload/index.ts` | 安全的 IPC 暴露 |
-| 设置页面 | `settings/` | 独立 HTML/CSS/JS 设置界面 |
-
-### 4.9 国际化 (lib/i18n/)
-
-- 支持语言: en / zh / ja / zh-Hant
-- 基于 Next.js `[lang]` 动态路由
-- 使用 `negotiator` + `@formatjs/intl-localematcher` 进行语言检测
-- 字典文件: `dictionaries/{en,zh,ja,zh-Hant}.json`
-- `DictionaryProvider` 通过 React Context 分发翻译
+- 内嵌 Draw.io 离线版本
+- 提供离线图表工具能力
+- 可作为 MCP Server 的运行环境
 
 ---
 
 ## 5. 关键类与函数说明
 
-### 5.1 类型定义
+### 5.1 核心类型
 
-#### `ProviderName` (lib/types/model-config.ts)
+#### `DiagramOperation` (MCP Server)
+
 ```typescript
-type ProviderName =
-  | "openai" | "anthropic" | "google" | "vertexai" | "azure"
-  | "bedrock" | "ollama" | "openrouter" | "deepseek" | "siliconflow"
-  | "sglang" | "gateway" | "edgeone" | "doubao" | "modelscope"
-  | "glm" | "qwen" | "qiniu" | "kimi" | "minimax" | "novita"
-```
-
-#### `MultiModelConfig` (lib/types/model-config.ts)
-多模型配置结构，包含 providers 数组和 selectedModelId。
-
-#### `DiagramOperation` (components/chat/types.ts)
-```typescript
-type DiagramOperation = {
+interface DiagramOperation {
   operation: "update" | "add" | "delete"
   cell_id: string
-  new_xml?: string
+  new_xml?: string  // update 和 add 操作必需
+}
+
+// 示例：添加一个矩形
+{
+  operation: "add",
+  cell_id: "rect-1",
+  new_xml: '<mxCell id="rect-1" value="Hello" style="rounded=1;" vertex="1" parent="1">' +
+           '<mxGeometry x="100" y="100" width="120" height="60" as="geometry"/>' +
+           '</mxCell>'
+}
+
+// 示例：更新标签
+{
+  operation: "update",
+  cell_id: "3",
+  new_xml: '<mxCell id="3" value="New Label" style="rounded=1;" vertex="1" parent="1">' +
+           '<mxGeometry x="100" y="100" width="120" height="60" as="geometry"/>' +
+           '</mxCell>'
+}
+
+// 示例：删除（子元素和边自动级联删除）
+{ operation: "delete", cell_id: "container-1" }
+```
+
+#### `ApplyResult` (lib/utils.ts)
+
+```typescript
+interface ApplyResult {
+  result: string  // 操作后的完整 XML
+  errors: Array<{
+    type: "not_found" | "invalid_xml" | "id_conflict" | "operation_failed"
+    cellId: string
+    message: string
+  }>
 }
 ```
 
-#### `ChatSession` (lib/session-storage.ts)
-会话数据结构，包含 id、title、messages、xmlSnapshots、diagramXml、thumbnailDataUrl、diagramHistory。
+### 5.2 MCP 工具接口
 
-#### `ValidationResult` (lib/validation-schema.ts)
-VLM 验证结果，包含 valid、issues (severity/type/description)、suggestions。
+#### `start_session` — 启动会话
 
-### 5.2 核心函数
+```typescript
+// 输入: 无参数
+// 输出: { content: [{ type: "text", text: "Session started..." }] }
+// 副作用:
+//   1. 启动嵌入式 HTTP 服务器
+//   2. 创建会话记录
+//   3. 打开浏览器预览窗口
+```
 
-#### `getAIModel(overrides?: ClientOverrides): ModelConfig`
-- **位置**: [ai-providers.ts](lib/ai-providers.ts)
-- **功能**: AI Provider 工厂函数，根据 Provider 名称创建对应的 AI SDK 模型实例
-- **流程**: SSRF 检查 → Provider 解析 → 凭证验证 → 模型实例化 → Provider 选项构建
-- **返回**: `{ model, providerOptions, headers, modelId, provider }`
+#### `create_diagram` — 创建图表
 
-#### `getSystemPrompt(modelId?, minimalStyle?): string`
-- **位置**: [system-prompts.ts](lib/system-prompts.ts)
-- **功能**: 根据模型 ID 和样式偏好返回系统 Prompt
-- **逻辑**: Opus 4.5/Haiku 4.5 使用扩展 Prompt，其他使用默认 Prompt；minimalStyle 模式前置最小样式指令
+```typescript
+// 输入:
+{ xml: string }  // 必需：完整 mxGraphModel XML
 
-#### `handleChatRequest(req: Request): Promise<Response>`
-- **位置**: [app/api/chat/route.ts](app/api/chat/route.ts)
-- **功能**: 核心聊天请求处理器
-- **流程**: 访问码验证 → 配额检查 → 文件验证 → 缓存检查 → Provider 初始化 → System Prompt 组装 → 消息处理 → streamText() → 工具定义 → 响应
+// XML 格式要求:
+/*
+<mxGraphModel>
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+    <mxCell id="2" value="Shape" style="..." vertex="1" parent="1">
+      <mxGeometry x="100" y="100" width="120" height="60" as="geometry"/>
+    </mxCell>
+  </root>
+</mxGraphModel>
+*/
 
-#### `useDiagramToolHandlers()` → `handleToolCall()`
-- **位置**: [hooks/use-diagram-tool-handlers.ts](hooks/use-diagram-tool-handlers.ts)
-- **功能**: 处理 AI 工具调用
-- **display_diagram**: XML 完整性检查 → 包装 → 加载 → VLM 验证 (可选)
-- **edit_diagram**: 获取当前 XML → 应用操作 → 验证 → 加载
-- **append_diagram**: 累积部分 XML → 完整性检查 → 包装 → 加载
+// 输出: { content: [{ type: "text", text: "Diagram created..." }] }
+// 副作用: 全量替换当前图表（破坏性操作）
+// 错误:
+//   - "No active session" → 需要先调用 start_session
+//   - "XML validation failed" → XML 格式错误
+```
 
-#### `applyDiagramOperations(xml, operations)`
-- **位置**: [lib/utils.ts](lib/utils.ts)
-- **功能**: 对图表 XML 应用增量操作 (add/update/delete)
-- **特点**: 使用 DOM 解析，支持级联删除 (子元素和关联边自动删除)
+#### `edit_diagram` — 增量编辑
 
-#### `validateAndFixXml(xml)`
-- **位置**: [lib/utils.ts](lib/utils.ts)
-- **功能**: 验证并自动修复 draw.io XML
-- **修复能力**: 去重属性、修复实体编码、移除无效元素、处理嵌套 mxCell
+```typescript
+// 输入:
+{ operations: DiagramOperation[] }
+
+// ⚠️ 重要: 调用前必须先调用 get_diagram
+// 这是为了确保 Agent 拿到最新的图表状态
+
+// 输出: { content: [{ type: "text", text: "Diagram edited..." }] }
+// 副作用: 增量更新图表（保留现有元素）
+// 错误:
+//   - "No active session"
+//   - "get_diagram must be called first" → 30s 内未调用 get_diagram
+//   - "Operation failed" → 具体操作失败
+```
+
+#### `get_diagram` — 查询图表
+
+```typescript
+// 输入: 无参数
+// 输出: { content: [{ type: "text", text: "Current diagram XML:\n\n<mxGraphModel>..." }] }
+// 副作用: 更新内部缓存为浏览器最新状态
+// 错误: "No active session"
+// ⚠️ 必须定时调用以保持状态同步
+```
+
+#### `export_diagram` — 导出图表
+
+```typescript
+// 输入:
+{
+  path: string,           // 文件路径
+  format?: "drawio" | "png" | "svg"  // 可选，默认从扩展名推断
+}
+
+// 输出: { content: [{ type: "text", text: "Exported to..." }] }
+// 副作用: 创建文件
+// 错误:
+//   - "No active session"
+//   - "Export timed out" → 浏览器未响应
+```
 
 ---
 
 ## 6. 数据流与交互流程
 
-### 6.1 用户发送消息流程
+### 6.1 Agent 调用流程（正确模式）
 
 ```
-用户输入 → ChatInput.onSubmit()
-  ├── 1. 检查缓存匹配 (首条消息+空图表)
-  ├── 2. 获取当前图表 XML (onFetchChart)
-  ├── 3. 处理文件 (PDF/图片/文本/URL)
-  ├── 4. 保存 XML 快照 (xmlSnapshotsRef)
-  └── 5. sendChatMessage() → useChat.sendMessage()
-        ├── 构建请求头 (Provider/API Key/模型/样式)
-        └── POST /api/chat { messages, xml, previousXml, sessionId }
+Agent: "创建一个用户认证流程图"
+
+1. Agent 调用 start_session
+   → MCP: 创建会话，启动 HTTP 服务器，打开浏览器
+
+2. Agent 调用 create_diagram
+   → MCP: 验证 XML，存储，通知浏览器更新
+   → Browser: 渲染新图表
+   → MCP: 返回成功
+
+3. Agent: "添加一个登录按钮"
+   → Agent 调用 get_diagram (获取最新状态)
+   → MCP: 从浏览器同步最新 XML，返回给 Agent
+
+4. Agent 调用 edit_diagram
+   → MCP: 应用操作（add），验证，存储，通知浏览器
+   → Browser: 更新图表
+   → MCP: 返回成功
+
+5. Agent 调用 export_diagram
+   → MCP: 请求浏览器导出，返回文件
 ```
 
-### 6.2 服务端处理流程
+### 6.2 状态同步机制
 
 ```
-POST /api/chat
-  ├── 1. 访问码验证 (ACCESS_CODE_LIST)
-  ├── 2. 配额检查 (DynamoDB, 可选)
-  ├── 3. 文件验证 (数量/大小)
-  ├── 4. 缓存检查 (首条消息+空图表)
-  ├── 5. 解析客户端 Provider 覆盖
-  ├── 6. getAIModel() → 创建模型实例
-  ├── 7. getSystemPrompt() → 组装系统提示词
-  ├── 8. 消息转换 (UIMessage → ModelMessage)
-  ├── 9. streamText() → 流式生成
-  │     ├── display_diagram (客户端工具)
-  │     ├── edit_diagram (客户端工具)
-  │     ├── append_diagram (客户端工具)
-  │     └── get_shape_library (服务端工具)
-  └── 10. 返回流式响应
+┌─────────┐                    ┌──────────────┐                    ┌─────────┐
+│  Agent  │ ──── MCP ────────▶│ HTTP Server  │◀─── HTTP ────────▶│ Browser │
+│         │                    │              │                    │         │
+│         │  get_diagram       │  同步状态     │                    │         │
+│         │◀───────────────────│◀─────────────│◀──────────────────│         │
+│         │                    │              │                    │         │
+│         │  edit_diagram      │  推送更新     │                    │         │
+│         │───────────────────▶│─────────────▶│                    │         │
+│         │                    │              │                    │ 渲染更新 │
+└─────────┘                    └──────────────┘                    └─────────┘
 ```
 
-### 6.3 工具调用处理流程
+### 6.3 错误恢复流程
 
 ```
-AI 生成工具调用 → useChat.onToolCall
-  └── handleToolCall()
-        ├── display_diagram:
-        │     ├── 检查 XML 完整性 (isMxCellXmlComplete)
-        │     ├── 截断 → 存储部分 XML → 返回错误 (触发 append_diagram)
-        │     ├── 完整 → wrapWithMxFile() → loadDiagram()
-        │     └── VLM 验证 (可选): captureValidationPng() → validateDiagram()
-        ├── edit_diagram:
-        │     ├── 获取原始 XML
-        │     ├── applyDiagramOperations()
-        │     └── loadDiagram() → handleExport()
-        └── append_diagram:
-              ├── 累积到 partialXmlRef
-              ├── 检查完整性
-              ├── 完整 → wrapWithMxFile() → loadDiagram()
-              └── 不完整 → 返回错误 (继续追加)
-```
-
-### 6.4 会话持久化流程
-
-```
-消息变化 → useEffect (debounced 1s)
-  ├── buildSessionData() (含缩略图)
-  └── saveCurrentSession() → IndexedDB
-        ├── 新会话 → createEmptySession() → saveSession()
-        └── 已有会话 → 更新 → saveSession()
-
-页面隐藏 → visibilitychange 事件
-  └── buildSessionData() (不含缩略图) → saveCurrentSession()
+Agent 调用 edit_diagram
+    │
+    ▼
+操作失败 (返回具体错误)
+    │
+    ├── cell_id not found
+    │   └── Agent 调用 get_diagram，重新分析，修复 cell_id
+    │
+    ├── XML validation failed
+    │   └── Agent 检查 new_xml 格式，修复后重试
+    │
+    ├── No active session
+    │   └── Agent 调用 start_session，重新开始
+    │
+    └── Export timeout
+        └── 检查浏览器是否打开，重新调用 export
 ```
 
 ---
 
 ## 7. 依赖关系图
 
-### 7.1 核心依赖关系
+### 7.1 MCP Server 依赖 (最小化)
 
 ```
-page.tsx
-  ├── DiagramProvider (contexts/diagram-context.tsx)
-  │     ├── react-drawio
-  │     └── lib/utils (validateAndFixXml, extractDiagramXML)
-  ├── ChatPanel (components/chat-panel.tsx)
-  │     ├── useChat (@ai-sdk/react)
-  │     ├── useDiagram (contexts/diagram-context.tsx)
-  │     ├── useDiagramToolHandlers (hooks/use-diagram-tool-handlers.ts)
-  │     │     └── lib/utils (isMxCellXmlComplete, wrapWithMxFile)
-  │     ├── useSessionManager (hooks/use-session-manager.ts)
-  │     │     └── lib/session-storage (IndexedDB)
-  │     ├── useModelConfig (hooks/use-model-config.ts)
-  │     ├── useValidateDiagram (hooks/use-validate-diagram.ts)
-  │     ├── useFileProcessor (lib/use-file-processor.tsx)
-  │     │     └── lib/pdf-utils
-  │     ├── useQuotaManager (lib/use-quota-manager.tsx)
-  │     └── ChatMessageDisplay → ToolCallCard / ValidationCard
-  └── DictionaryProvider (hooks/use-dictionary.ts)
-        └── lib/i18n/dictionaries
+packages/mcp-server/src/
+├── index.ts              # MCP SDK (@modelcontextprotocol/sdk)
+├── http-server.ts         # Node.js 内置 http/https
+├── diagram-operations.ts  # 核心图表操作
+│   └── xml-validation.ts  # XML 验证
+├── history.ts             # 操作历史
+├── logger.ts             # 日志
+└── DOM polyfill (linkedom) # XML 解析 (Node.js 环境)
 ```
 
-### 7.2 API 路由依赖
+**注意**: MCP Server 不依赖：
+- Next.js
+- React
+- Vercel AI SDK
+- 任何 AI Provider
+- Tailwind CSS
+
+### 7.2 Web UI 消费者依赖
 
 ```
-/api/chat/route.ts
-  ├── lib/ai-providers (getAIModel)
-  │     ├── @ai-sdk/amazon-bedrock
-  │     ├── @ai-sdk/anthropic
-  │     ├── @ai-sdk/openai
-  │     ├── @ai-sdk/google
-  │     ├── @ai-sdk/azure
-  │     ├── @ai-sdk/deepseek
-  │     ├── @ai-sdk/gateway
-  │     ├── @openrouter/ai-sdk-provider
-  │     ├── ollama-ai-provider-v2
-  │     └── @aws-sdk/credential-providers
-  ├── lib/system-prompts (getSystemPrompt)
-  ├── lib/chat-helpers (validateFileParts, isMinimalDiagram)
-  ├── lib/cached-responses (findCachedResponse)
-  ├── lib/dynamo-quota-manager (checkAndIncrementRequest)
-  ├── lib/server-model-config (findServerModelById)
-  ├── lib/langfuse (getTelemetryConfig)
-  ├── lib/user-id (getUserIdFromRequest)
-  ├── ai (streamText, createUIMessageStream)
-  ├── jsonrepair (修复截断 JSON)
-  └── zod (工具参数 Schema)
+app/ & components/
+├── Next.js App Router
+├── React 19
+├── react-drawio (Draw.io 集成)
+├── Vercel AI SDK (@ai-sdk/react)
+├── shadcn/ui 组件库
+└── Tailwind CSS 4
 ```
 
-### 7.3 外部服务依赖
+### 7.3 Electron 依赖
 
-| 服务 | 用途 | 必需 |
-|------|------|------|
-| AI Provider API | LLM 推理 | ✅ |
-| Draw.io Embed | 图表渲染 | ✅ (CDN) |
-| DynamoDB | 配额管理 | ❌ (可选) |
-| Langfuse | 可观测性 | ❌ (可选) |
-| IndexedDB | 会话持久化 | ✅ (浏览器) |
+```
+electron/
+├── electron (Chromium/Electron)
+├── react-drawio (离线 Draw.io)
+└── Next.js (可选，生产模式)
+```
 
 ---
 
-## 8. AI Provider 体系
+## 8. Agent 工具接口体系
 
-### 8.1 支持的 Provider
+### 8.1 工具层次
 
-| Provider | SDK | 默认 Base URL | 认证方式 |
-|----------|-----|---------------|----------|
-| AWS Bedrock | `@ai-sdk/amazon-bedrock` | - | IAM Role / Access Key |
-| OpenAI | `@ai-sdk/openai` | `api.openai.com/v1` | API Key |
-| Anthropic | `@ai-sdk/anthropic` | `api.anthropic.com/v1` | API Key |
-| Google | `@ai-sdk/google` | `generativelanguage.googleapis.com` | API Key |
-| Vertex AI | `@ai-sdk/google-vertex` | - | API Key (Express Mode) |
-| Azure | `@ai-sdk/azure` | `{resource}.openai.azure.com` | API Key |
-| Ollama | `ollama-ai-provider-v2` | `ollama.com/api` | 可选 |
-| OpenRouter | `@openrouter/ai-sdk-provider` | `openrouter.ai/api/v1` | API Key |
-| DeepSeek | `@ai-sdk/deepseek` | `api.deepseek.com/v1` | API Key |
-| SiliconFlow | `@ai-sdk/openai` (兼容) | `api.siliconflow.cn/v1` | API Key |
-| SGLang | `@ai-sdk/openai` (兼容) | `127.0.0.1:8000/v1` | API Key |
-| AI Gateway | `@ai-sdk/gateway` | `ai-gateway.vercel.sh` | API Key / OIDC |
-| EdgeOne | `@ai-sdk/openai` (兼容) | `/api/edgeai` | Cookie |
-| Doubao | `@ai-sdk/openai` / `@ai-sdk/deepseek` | `ark.cn-beijing.volces.com` | API Key |
-| ModelScope | `@ai-sdk/openai` (兼容) | `api-inference.modelscope.cn/v1` | API Key |
-| GLM | `@ai-sdk/openai` (兼容) | `open.bigmodel.cn/api/paas/v4` | API Key |
-| Qwen | `@ai-sdk/openai` (兼容) | `dashscope.aliyuncs.com` | API Key |
-| Kimi | `@ai-sdk/openai` (兼容) | `api.moonshot.cn/v1` | API Key |
-| Qiniu | `@ai-sdk/openai` (兼容) | `api.qnaigc.com/v1` | API Key |
-| MiniMax | `@ai-sdk/anthropic` / `@ai-sdk/openai` | `api.minimaxi.com/anthropic` | API Key |
-| Novita | `@ai-sdk/openai` (兼容) | `api.novita.ai/openai` | API Key |
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    Level 1: 会话管理                         │
+│  • start_session: 创建会话，启动预览                         │
+│  • (隐式) 每个会话独立状态                                   │
+└─────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    Level 2: 图表 CRUD                       │
+│  • create_diagram: 创建（全量）                             │
+│  • get_diagram: 读取（查询当前状态）                         │
+│  • edit_diagram: 更新（增量 add/update/delete）             │
+│  • export_diagram: 导出（保存到文件）                        │
+└─────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    Level 3: 辅助工具                         │
+│  • get_shape_library: 形状库参考文档                        │
+│  • (隐式) diagram history: 历史版本                          │
+└─────────────────────────────────────────────────────────────┘
+```
 
-### 8.2 Provider 选择优先级
+### 8.2 XML Schema 参考
 
-1. 客户端覆盖 (请求头 `x-ai-provider` + `x-ai-api-key`)
-2. 环境变量 `AI_PROVIDER`
-3. 自动检测 (扫描已配置的 API Key)
+#### 最小有效图表
 
-### 8.3 推理/思考配置
+```xml
+<mxGraphModel>
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+  </root>
+</mxGraphModel>
+```
 
-| Provider | 配置项 | 环境变量 |
-|----------|--------|----------|
-| OpenAI | reasoningEffort / reasoningSummary | `OPENAI_REASONING_EFFORT` / `OPENAI_REASONING_SUMMARY` |
-| Anthropic | thinking (type + budgetTokens) | `ANTHROPIC_THINKING_TYPE` / `ANTHROPIC_THINKING_BUDGET_TOKENS` |
-| Google | thinkingConfig (budget/level) | `GOOGLE_THINKING_BUDGET` / `GOOGLE_THINKING_LEVEL` |
-| Vertex AI | thinkingConfig | `GOOGLE_VERTEX_THINKING_BUDGET` / `GOOGLE_VERTEX_THINKING_LEVEL` |
-| Azure | reasoningEffort / reasoningSummary | `AZURE_REASONING_EFFORT` / `AZURE_REASONING_SUMMARY` |
-| Bedrock | reasoningConfig (budget/effort) | `BEDROCK_REASONING_BUDGET_TOKENS` / `BEDROCK_REASONING_EFFORT` |
-| Ollama | think: true | `OLLAMA_ENABLE_THINKING` |
+#### 带形状的图表
+
+```xml
+<mxGraphModel>
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+    <mxCell id="2" value="矩形" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+      <mxGeometry x="100" y="100" width="120" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="3" value="" style="endArrow=classic;html=1;" edge="1" parent="1" source="2" target="4">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+  </root>
+</mxGraphModel>
+```
+
+#### 关键属性说明
+
+| 属性 | 元素 | 说明 |
+|------|------|------|
+| `id` | mxCell | 唯一标识符，从 2 开始 (0 和 1 保留) |
+| `parent` | mxCell | 父元素 ID，"1" 表示顶层 |
+| `vertex` | mxCell | 值为 "1" 表示这是形状 |
+| `edge` | mxCell | 值为 "1" 表示这是连接线 |
+| `source` | mxCell (edge) | 起始形状 ID |
+| `target` | mxCell (edge) | 目标形状 ID |
+| `style` | mxCell | 样式定义，分号分隔 |
+| `value` | mxCell | 显示文本，HTML 支持 |
+| `as="geometry"` | mxGeometry | 几何属性 |
+| `x/y/width/height` | mxGeometry | 位置和尺寸 |
+| `relative="1"` | mxGeometry | 相对定位（用于边） |
+
+### 8.3 形状库支持
+
+| 库名称 | 内容 | 适用场景 |
+|--------|------|----------|
+| `aws4` | AWS 2025 图标 | AWS 架构图 |
+| `azure2` | Azure 图标 | Azure 架构图 |
+| `gcp2` | GCP 图标 | Google Cloud 架构图 |
+| `alibaba_cloud` | 阿里云图标 | 阿里云架构图 |
+| `kubernetes` | K8s 图标 | K8s 架构图 |
+| `flowchart` | 流程图形状 | 通用流程图 |
+| `bpmn` | BPMN 符号 | 业务流程图 |
+| `basic` | 基础形状 | 通用图表 |
 
 ---
 
 ## 9. 项目运行方式
 
-### 9.1 开发模式
+### 9.1 MCP Server 独立运行（推荐）
 
 ```bash
-# 1. 安装依赖
-npm install
+# 安装
+npm install -g @next-ai-drawio/mcp-server
 
-# 2. 配置环境变量
-cp env.example .env.local
-# 编辑 .env.local，至少配置一个 AI Provider
-
-# 3. 启动开发服务器 (Turbopack)
-npm run dev
-# 访问 http://localhost:6002
-```
-
-### 9.2 生产构建
-
-```bash
-# 构建 Next.js standalone 产物
-npm run build
-
-# 启动生产服务器
-npm run start
-# 访问 http://localhost:6001
-```
-
-### 9.3 Electron 桌面端
-
-```bash
-# 开发模式
-npm run electron:dev
-
-# 构建 + 打包
-npm run dist          # 全平台
-npm run dist:mac      # macOS
-npm run dist:win      # Windows
-npm run dist:linux    # Linux
-```
-
-### 9.4 Docker
-
-```bash
-# 使用 Docker Compose
-docker compose up -d
-
-# 或手动构建
-docker build -t next-ai-draw-io .
-docker run -p 3000:3000 --env-file .env.local next-ai-draw-io
-```
-
-### 9.5 Cloudflare Workers
-
-```bash
-npm run preview   # 本地预览
-npm run deploy    # 部署到 Cloudflare
-```
-
-### 9.6 MCP Server
-
-```bash
-# 直接运行
+# 或使用 npx
 npx @next-ai-drawio/mcp-server@latest
 
-# 或在 Claude Desktop 配置
+# 配置 Claude Desktop
+# ~/.claude/settings.json 或 ~/.config/Claude/claude_desktop_config.json
 {
   "mcpServers": {
     "drawio": {
@@ -796,18 +687,39 @@ npx @next-ai-drawio/mcp-server@latest
 }
 ```
 
+### 9.2 Web UI 开发
+
+```bash
+npm install
+cp env.example .env.local
+npm run dev  # http://localhost:6002
+```
+
+### 9.3 Electron 桌面端
+
+```bash
+npm run electron:dev      # 开发
+npm run dist               # 打包发布
+```
+
+### 9.4 Docker
+
+```bash
+docker compose up -d
+```
+
 ---
 
 ## 10. 部署方式
 
-| 平台 | 配置文件 | 说明 |
-|------|----------|------|
-| Vercel | `vercel.json` | 一键部署，需在 Dashboard 配置环境变量 |
-| Cloudflare Workers | `wrangler.jsonc` + `open-next.config.ts` | 使用 OpenNext 适配器 |
-| Docker | `Dockerfile` + `docker-compose.yml` | 多阶段构建，standalone 模式 |
-| EdgeOne Pages | `edgeone.json` | 腾讯云 EdgeOne Pages |
-| Electron | `electron/electron-builder.yml` | 桌面应用打包分发 |
-| 自托管 | - | `npm run build` + `npm run start`，支持子目录部署 |
+| 平台 | 说明 | 适用场景 |
+|------|------|----------|
+| **MCP (独立)** | `npx @next-ai-drawio/mcp-server@latest` | Agent 集成的首选方式 |
+| Vercel | Next.js 部署 | Web UI 托管 |
+| Cloudflare | Edge Functions | 全球加速 |
+| Docker | 容器化部署 | 自托管 |
+| Electron | 桌面应用 | 离线使用 |
+| EdgeOne Pages | 腾讯云 EdgeOne | 亚太加速 |
 
 ---
 
@@ -815,74 +727,84 @@ npx @next-ai-drawio/mcp-server@latest
 
 ### 11.1 单元测试 (Vitest)
 
-**配置**: `vitest.config.mts`  
-**命令**: `npm test`
+```bash
+npm test
+```
 
-| 测试文件 | 覆盖模块 |
-|----------|----------|
-| `ai-providers.test.ts` | AI Provider 工厂 |
-| `cached-responses.test.ts` | 缓存响应 |
-| `chat-helpers.test.ts` | 聊天辅助函数 |
-| `diagram-validator.test.ts` | 图表验证器 |
-| `server-model-config.test.ts` | 服务端模型配置 |
-| `template-storage.test.ts` | 模板存储 |
-| `utils.test.ts` | 通用工具函数 |
+覆盖模块：
+- `diagram-operations.test.ts` — 图表操作核心逻辑
+- `xml-validation.test.ts` — XML 验证与修复
+- `utils.test.ts` — 通用工具函数
+- `session-storage.test.ts` — 会话存储
 
 ### 11.2 E2E 测试 (Playwright)
 
-**配置**: `playwright.config.ts`  
-**命令**: `npm run test:e2e`
+```bash
+npm run test:e2e
+```
 
-| 测试文件 | 覆盖场景 |
-|----------|----------|
-| `chat.spec.ts` | 聊天交互 |
-| `diagram-generation.spec.ts` | 图表生成 |
-| `copy-paste.spec.ts` | 复制粘贴 |
-| `error-handling.spec.ts` | 错误处理 |
-| `file-upload.spec.ts` | 文件上传 |
-| `history.spec.ts` | 历史记录 |
-| `iframe-interaction.spec.ts` | iframe 交互 |
-| `keyboard.spec.ts` | 键盘操作 |
-| `language.spec.ts` | 语言切换 |
-| `model-config.spec.ts` | 模型配置 |
-| `multi-turn.spec.ts` | 多轮对话 |
-| `save.spec.ts` | 保存功能 |
-| `settings.spec.ts` | 设置功能 |
-| `smoke.spec.ts` | 冒烟测试 |
-| `theme.spec.ts` | 主题切换 |
-| `upload.spec.ts` | 上传功能 |
+覆盖场景：
+- MCP 工具调用流程
+- 浏览器状态同步
+- 文件导出
+- 会话管理
 
 ### 11.3 代码质量
 
-| 工具 | 配置文件 | 命令 |
-|------|----------|------|
-| Biome (Lint + Format) | `biome.json` | `npm run lint` / `npm run format` |
-| ESLint | `.eslintrc.json` | 集成在 CI 中 |
-| Husky | `.husky/pre-commit` | Git 提交前自动格式化 |
-| lint-staged | `package.json` | 仅检查暂存文件 |
-| TypeScript | `tsconfig.json` | 类型检查 |
+| 工具 | 命令 | 说明 |
+|------|------|------|
+| Biome | `npm run lint` | Lint + Format |
+| TypeScript | 内置 | 类型检查 |
+| Husky | 自动 | Git hooks |
 
 ---
 
-## 附录: 环境变量速查
+## 附录: 架构决策记录 (ADR)
 
-| 变量 | 必需 | 说明 |
-|------|------|------|
-| `AI_PROVIDER` | ❌* | AI Provider 名称 (*多 Provider 时必需) |
-| `AI_MODEL` | ✅ | 模型 ID |
-| `OPENAI_API_KEY` | ❌ | OpenAI API Key |
-| `ANTHROPIC_API_KEY` | ❌ | Anthropic API Key |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | ❌ | Google AI API Key |
-| `AWS_ACCESS_KEY_ID` | ❌ | AWS Bedrock 凭证 |
-| `AWS_SECRET_ACCESS_KEY` | ❌ | AWS Bedrock 凭证 |
-| `AZURE_API_KEY` | ❌ | Azure OpenAI API Key |
-| `DEEPSEEK_API_KEY` | ❌ | DeepSeek API Key |
-| `OPENROUTER_API_KEY` | ❌ | OpenRouter API Key |
-| `ACCESS_CODE_LIST` | ❌ | 访问码列表 (逗号分隔) |
-| `DYNAMODB_QUOTA_TABLE` | ❌ | DynamoDB 配额表名 |
-| `LANGFUSE_PUBLIC_KEY` | ❌ | Langfuse 公钥 |
-| `LANGFUSE_SECRET_KEY` | ❌ | Langfuse 私钥 |
-| `NEXT_PUBLIC_DRAWIO_BASE_URL` | ❌ | Draw.io 嵌入地址 |
-| `NEXT_PUBLIC_BASE_PATH` | ❌ | 子目录部署路径 |
-| `TEMPERATURE` | ❌ | AI 温度参数 |
-| `MAX_OUTPUT_TOKENS` | ❌ | 最大输出 Token 数 |
+### ADR-001: MCP 作为第一公民
+
+**状态**: 已采纳  
+**决策**: MCP Server 是项目的核心接口，Web UI 是消费者之一  
+**理由**:
+- MCP 协议被多个主流 Agent 支持 (Claude Desktop, Cursor, CoPilot)
+- HTTP API 难以被非程序员 Agent 使用
+- 标准化接口使项目更易于集成和测试
+- 分离关注点：Agent 接口 ≠ 用户界面
+
+### ADR-002: XML 操作而非 Prompt 生成
+
+**状态**: 已采纳  
+**决策**: 图表操作基于结构化 XML，而非自然语言 Prompt  
+**理由**:
+- **确定性**: 相同操作产生相同结果
+- **可组合**: 操作可记录、回滚、测试
+- **跨语言**: 任何能发送 HTTP/MCP 的 Agent 都可使用
+- **性能**: 无需 LLM 推理即可操作图表
+
+### ADR-003: 嵌入式 HTTP 服务器
+
+**状态**: 已采纳  
+**决策**: MCP Server 内嵌 HTTP 服务器用于浏览器同步  
+**理由**:
+- Draw.io 需要浏览器渲染
+- 文件导出需要浏览器能力 (canvas → PNG)
+- 无需部署额外的文件服务器
+- 简化部署：一条命令启动全部
+
+### ADR-004: 状态同步机制
+
+**状态**: 已采纳  
+**决策**: get_diagram 前置要求 + 30s 超时  
+**理由**:
+- 防止 Agent 基于过时状态操作导致数据丢失
+- 30s 超时强制 Agent 定期同步
+- 明确的工作流减少错误
+
+### ADR-005: Web UI 定位
+
+**状态**: 已采纳  
+**决策**: Web UI 是平台的一个消费者，不是平台本身  
+**理由**:
+- 保持 MCP Server 独立性和最小依赖
+- Web UI 可以被替换或扩展，不影响核心
+- 允许多个 UI 消费者 (Web, Desktop, Mobile)
