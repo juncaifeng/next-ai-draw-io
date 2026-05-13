@@ -1,18 +1,14 @@
 #!/usr/bin/env node
 /**
- * MCP Server for Next AI Draw.io
+ * MCP Server for Diagram Tool Platform
  *
- * Enables AI agents (Claude Desktop, Cursor, etc.) to generate and edit
- * draw.io diagrams with real-time browser preview.
- *
- * Uses an embedded HTTP server - no external dependencies required.
+ * Provides standardized diagram management tools for AI agents.
+ * Supports project organization, multi-diagram files, and group isolation.
  */
 
-// Setup DOM polyfill for Node.js (required for XML operations)
 import { DOMParser } from "linkedom"
 ;(globalThis as any).DOMParser = DOMParser
 
-// Create XMLSerializer polyfill using outerHTML
 class XMLSerializerPolyfill {
     serializeToString(node: any): string {
         if (node.outerHTML !== undefined) {
@@ -45,103 +41,103 @@ import {
 } from "./http-server.js"
 import { log } from "./logger.js"
 import { validateAndFixXml } from "./xml-validation.js"
+import {
+    getDiagram,
+    updateDiagram,
+    setActiveDiagram,
+    getEmptyDiagramXml,
+} from "./storage.js"
 
-// Server configuration
 const config = {
     port: parseInt(process.env.PORT || "6002", 10),
 }
 
-// Session state (single session for simplicity)
-let currentSession: {
+interface Session {
     id: string
-    xml: string
-    version: number
-    lastGetDiagramTime: number // Track when get_diagram was last called (for enforcing workflow)
-} | null = null
+    projectId?: string
+    diagramId?: string
+    lastGetDiagramTime: number
+}
 
-// Create MCP server
+let currentSession: Session | null = null
+
 const server = new McpServer({
-    name: "next-ai-drawio",
-    version: "0.1.2",
+    name: "diagram-tool-platform",
+    version: "0.3.0",
 })
 
-// Register prompt with workflow guidance
 server.prompt(
     "diagram-workflow",
-    "Guidelines for creating and editing draw.io diagrams",
+    "Guidelines for managing diagrams with projects",
     () => ({
         messages: [
             {
                 role: "user",
                 content: {
                     type: "text",
-                    text: `# Draw.io Diagram Workflow Guidelines
+                    text: `# Diagram Tool Platform Workflow
+
+## Organization Hierarchy
+1. Groups → organize projects by category
+2. Projects → contain multiple related diagrams
+3. Diagrams → individual draw.io files
 
 ## Creating a New Diagram
-1. Call start_session to open the browser preview
-2. Use create_new_diagram with complete mxGraphModel XML to create a new diagram
+1. Create or select a project: list_projects / create_project
+2. Create a diagram: create_diagram (projectId, name)
+3. Open in browser: open_diagram (projectId, diagramId)
 
-## Adding Elements to Existing Diagram
-1. Use edit_diagram with "add" operation
-2. Provide a unique cell_id and complete mxCell XML
-3. No need to call get_diagram first - the server fetches latest state automatically
+## Editing a Diagram
+1. Open: open_diagram (projectId, diagramId)
+2. Get content: get_diagram_xml (syncs with browser)
+3. Edit: update_diagram_xml (add/update/delete cells)
 
-## Modifying or Deleting Existing Elements
-1. FIRST call get_diagram to see current cell IDs and structure
-2. THEN call edit_diagram with "update" or "delete" operations
-3. For update, provide the cell_id and complete new mxCell XML
+## Grouping Projects
+1. Create group: create_group
+2. Add project to group: update_project (groupId)
 
-## Important Notes
-- create_new_diagram REPLACES the entire diagram - only use for new diagrams
-- edit_diagram PRESERVES user's manual changes (fetches browser state first)
-- Always use unique cell_ids when adding elements (e.g., "shape-1", "arrow-2")`,
+## Best Practices
+- Always open a diagram before editing to sync state
+- Use descriptive names for projects and diagrams
+- Group related diagrams in the same project`,
                 },
             },
         ],
     }),
 )
 
-// Tool: start_session
 server.registerTool(
     "start_session",
     {
         description:
-            "Start a new diagram session and open the browser for real-time preview. " +
-            "Starts an embedded server and opens a browser window with draw.io. " +
-            "The browser will show diagram updates as they happen.",
-        inputSchema: {},
+            "Start a new session and open the browser for real-time preview. " +
+            "This initializes the platform and opens a browser window with draw.io.",
+        inputSchema: z.object({}),
     },
     async () => {
         try {
-            // Start embedded HTTP server
             const port = await startHttpServer(config.port)
-
-            // Create session
-            const sessionId = `mcp-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 8)}`
+            const sessionId = `session-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 8)}`
             currentSession = {
                 id: sessionId,
-                xml: "",
-                version: 0,
                 lastGetDiagramTime: 0,
             }
 
-            // Open browser
             const browserUrl = `http://localhost:${port}?mcp=${sessionId}`
             await open(browserUrl)
 
-            log.info(`Started session ${sessionId}, browser at ${browserUrl}`)
+            log.info(`Session started ${sessionId}, browser at ${browserUrl}`)
 
             return {
                 content: [
                     {
                         type: "text",
-                        text: `Session started successfully!\n\nSession ID: ${sessionId}\nBrowser URL: ${browserUrl}\n\nThe browser will now show real-time diagram updates.`,
+                        text: `Session started!\n\nSession ID: ${sessionId}\nBrowser URL: ${browserUrl}\n\nUse list_projects to see existing projects, or create a new one.`,
                     },
                 ],
             }
         } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error)
+            const message = error instanceof Error ? error.message : String(error)
             log.error("start_session failed:", message)
             return {
                 content: [{ type: "text", text: `Error: ${message}` }],
@@ -151,573 +147,632 @@ server.registerTool(
     },
 )
 
-// Tool: create_new_diagram
 server.registerTool(
-    "create_new_diagram",
+    "create_project",
     {
-        description: `Create a NEW diagram from mxGraphModel XML. ONLY use this when creating a diagram from scratch.
-
-⚠️ DO NOT use this tool to modify an existing diagram — it will DESTROY all existing content and user changes. Use edit_diagram instead for ANY modifications to an existing diagram.
-
-CRITICAL: You MUST provide the 'xml' argument in EVERY call. Do NOT call this tool without xml.
-
-When to use this tool:
-- Creating a new diagram from scratch (no existing diagram)
-- The user explicitly asks to "start over" or "create a new diagram"
-
-When to use edit_diagram instead (ALWAYS prefer edit_diagram if a diagram already exists):
-- ANY modifications to an existing diagram
-- Adding/removing/moving elements
-- Changing labels, colors, styles, or positions
-- Restructuring or reorganizing existing content
-- Adding new elements to an existing diagram
-
-XML FORMAT - Full mxGraphModel structure:
-<mxGraphModel>
-  <root>
-    <mxCell id="0"/>
-    <mxCell id="1" parent="0"/>
-    <mxCell id="2" value="Shape" style="rounded=1;" vertex="1" parent="1">
-      <mxGeometry x="100" y="100" width="120" height="60" as="geometry"/>
-    </mxCell>
-  </root>
-</mxGraphModel>
-
-LAYOUT CONSTRAINTS:
-- Keep all elements within x=0-800, y=0-600 (single page viewport)
-- Start from margins (x=40, y=40), keep elements grouped closely
-- Use unique IDs starting from "2" (0 and 1 are reserved)
-- Set parent="1" for top-level shapes
-- Space shapes 150-200px apart for clear edge routing
-
-EDGE ROUTING RULES:
-- Never let multiple edges share the same path - use different exitY/entryY values
-- For bidirectional connections (A↔B), use OPPOSITE sides
-- Always specify exitX, exitY, entryX, entryY explicitly in edge style
-- Route edges AROUND obstacles using waypoints (add 20-30px clearance)
-- Use natural connection points based on flow (not corners)
-
-COMMON STYLES:
-- Shapes: rounded=1; fillColor=#hex; strokeColor=#hex
-- Edges: endArrow=classic; edgeStyle=orthogonalEdgeStyle; curved=1
-- Text: fontSize=14; fontStyle=1 (bold); align=center`,
-        inputSchema: {
-            xml: z
-                .string()
-                .describe(
-                    "REQUIRED: The complete mxGraphModel XML. Must always be provided.",
-                ),
-        },
+        description: `Create a new project to organize diagrams.`,
+        inputSchema: z.object({
+            name: z.string().describe("Name of the project"),
+            description: z.string().optional().describe("Optional description"),
+            groupId: z.string().optional().describe("Optional group ID"),
+        }),
     },
-    async ({ xml: inputXml }) => {
+    async ({ name, description, groupId }) => {
         try {
-            if (!currentSession) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: No active session. Please call start_session first.",
-                        },
-                    ],
-                    isError: true,
-                }
+            const { createProject } = await import("./storage.js")
+            const project = await createProject({ name, description, groupId })
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: `Project created!\n\nID: ${project.id}\nName: ${project.name}\nDiagrams: 0`,
+                    },
+                ],
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "list_projects",
+    {
+        description: "List all projects in the workspace.",
+        inputSchema: z.object({}),
+    },
+    async () => {
+        try {
+            const { listProjects } = await import("./storage.js")
+            const projects = await listProjects()
+            if (projects.length === 0) {
+                return { content: [{ type: "text", text: "No projects found." }] }
+            }
+            const lines = [`Found ${projects.length} project(s):\n`]
+            for (const p of projects) {
+                lines.push(`- ${p.name} (ID: ${p.id})`)
+                lines.push(`  Diagrams: ${p.diagrams.length}`)
+            }
+            return { content: [{ type: "text", text: lines.join("\n") }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "get_project",
+    {
+        description: "Get details of a specific project.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The ID of the project"),
+        }),
+    },
+    async ({ projectId }) => {
+        try {
+            const { getProject } = await import("./storage.js")
+            const project = await getProject(projectId)
+            if (!project) {
+                return { content: [{ type: "text", text: `Project not found: ${projectId}` }], isError: true }
+            }
+            const lines = [
+                `Project: ${project.name}`,
+                `ID: ${project.id}`,
+                `Diagrams: ${project.diagrams.length}`,
+            ]
+            for (const d of project.diagrams) {
+                lines.push(`  - ${d.name} (${d.id})`)
+            }
+            return { content: [{ type: "text", text: lines.join("\n") }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "delete_project",
+    {
+        description: "Delete a project and all its diagrams.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The ID of the project to delete"),
+        }),
+    },
+    async ({ projectId }) => {
+        try {
+            const { deleteProject } = await import("./storage.js")
+            const success = await deleteProject(projectId)
+            if (!success) {
+                return { content: [{ type: "text", text: `Project not found: ${projectId}` }], isError: true }
+            }
+            return { content: [{ type: "text", text: `Project deleted: ${projectId}` }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "create_diagram",
+    {
+        description: "Create a new diagram in a project.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The project ID"),
+            name: z.string().describe("Name of the diagram"),
+            xml: z.string().optional().describe("Optional initial XML"),
+        }),
+    },
+    async ({ projectId, name, xml }) => {
+        try {
+            const { createDiagram } = await import("./storage.js")
+            const diagram = await createDiagram(projectId, { name, xml })
+            if (!diagram) {
+                return { content: [{ type: "text", text: `Project not found: ${projectId}` }], isError: true }
+            }
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: `Diagram created!\n\nID: ${diagram.id}\nName: ${diagram.name}\nProject: ${projectId}`,
+                    },
+                ],
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "list_diagrams",
+    {
+        description: "List all diagrams in a project.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The project ID"),
+        }),
+    },
+    async ({ projectId }) => {
+        try {
+            const { listDiagrams } = await import("./storage.js")
+            const diagrams = await listDiagrams(projectId)
+            if (diagrams.length === 0) {
+                return { content: [{ type: "text", text: "No diagrams in this project." }] }
+            }
+            const lines = [`Found ${diagrams.length} diagram(s):\n`]
+            for (const d of diagrams) {
+                lines.push(`- ${d.name} (ID: ${d.id})`)
+            }
+            return { content: [{ type: "text", text: lines.join("\n") }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "get_diagram",
+    {
+        description: "Get the full XML content of a diagram.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The project ID"),
+            diagramId: z.string().describe("The diagram ID"),
+        }),
+    },
+    async ({ projectId, diagramId }) => {
+        try {
+            const diagram = await getDiagram(projectId, diagramId)
+            if (!diagram) {
+                return { content: [{ type: "text", text: `Diagram not found: ${diagramId}` }], isError: true }
+            }
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: `Diagram: ${diagram.name}\nID: ${diagram.id}\n\nXML:\n\n${diagram.xml}`,
+                    },
+                ],
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "delete_diagram",
+    {
+        description: "Delete a diagram from a project.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The project ID"),
+            diagramId: z.string().describe("The diagram ID"),
+        }),
+    },
+    async ({ projectId, diagramId }) => {
+        try {
+            const { deleteDiagram } = await import("./storage.js")
+            const success = await deleteDiagram(projectId, diagramId)
+            if (!success) {
+                return { content: [{ type: "text", text: `Diagram not found: ${diagramId}` }], isError: true }
+            }
+            return { content: [{ type: "text", text: `Diagram deleted: ${diagramId}` }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "create_group",
+    {
+        description: "Create a new group to organize projects.",
+        inputSchema: z.object({
+            name: z.string().describe("Name of the group"),
+            description: z.string().optional().describe("Optional description"),
+            color: z.string().optional().describe("Optional color hex"),
+        }),
+    },
+    async ({ name, description, color }) => {
+        try {
+            const { createGroup } = await import("./storage.js")
+            const group = await createGroup({ name, description, color })
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: `Group created!\n\nID: ${group.id}\nName: ${group.name}`,
+                    },
+                ],
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "list_groups",
+    {
+        description: "List all groups in the workspace.",
+        inputSchema: z.object({}),
+    },
+    async () => {
+        try {
+            const { listGroups } = await import("./storage.js")
+            const groups = await listGroups()
+            if (groups.length === 0) {
+                return { content: [{ type: "text", text: "No groups found." }] }
+            }
+            const lines = [`Found ${groups.length} group(s):\n`]
+            for (const g of groups) {
+                lines.push(`- ${g.name} (ID: ${g.id})`)
+            }
+            return { content: [{ type: "text", text: lines.join("\n") }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "delete_group",
+    {
+        description: "Delete a group.",
+        inputSchema: z.object({
+            groupId: z.string().describe("The group ID to delete"),
+        }),
+    },
+    async ({ groupId }) => {
+        try {
+            const { deleteGroup } = await import("./storage.js")
+            const success = await deleteGroup(groupId)
+            if (!success) {
+                return { content: [{ type: "text", text: `Group not found: ${groupId}` }], isError: true }
+            }
+            return { content: [{ type: "text", text: `Group deleted: ${groupId}` }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "open_diagram",
+    {
+        description: "Open a diagram in the browser for editing.",
+        inputSchema: z.object({
+            projectId: z.string().describe("The project ID"),
+            diagramId: z.string().describe("The diagram ID"),
+        }),
+    },
+    async ({ projectId, diagramId }) => {
+        try {
+            const diagram = await getDiagram(projectId, diagramId)
+            if (!diagram) {
+                return { content: [{ type: "text", text: `Diagram not found: ${diagramId}` }], isError: true }
             }
 
-            // Validate and auto-fix XML
-            let xml = inputXml
-            const { valid, error, fixed, fixes } = validateAndFixXml(xml)
-            if (fixed) {
-                xml = fixed
-                log.info(`XML auto-fixed: ${fixes.join(", ")}`)
-            }
-            if (!valid && error) {
-                log.error(`XML validation failed: ${error}`)
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: `Error: XML validation failed - ${error}`,
-                        },
-                    ],
-                    isError: true,
-                }
+            if (currentSession) {
+                currentSession.projectId = projectId
+                currentSession.diagramId = diagramId
+                currentSession.lastGetDiagramTime = Date.now()
             }
 
-            log.info(`Setting diagram content, ${xml.length} chars`)
+            await setActiveDiagram(projectId, diagramId)
+            setState(currentSession?.id || "default", diagram.xml)
 
-            // Sync from browser state first
-            const browserState = getState(currentSession.id)
-            if (browserState?.xml) {
-                currentSession.xml = browserState.xml
+            const state = getState(currentSession?.id || "default")
+            if (state) {
+                state.projectId = projectId
+                state.diagramId = diagramId
             }
 
-            // Save user's state before AI overwrites (with cached SVG)
-            if (currentSession.xml) {
-                addHistory(
-                    currentSession.id,
-                    currentSession.xml,
-                    browserState?.svg || "",
-                )
-            }
-
-            // Update session state
-            currentSession.xml = xml
-            currentSession.version++
-            currentSession.lastGetDiagramTime = Date.now()
-
-            // Push to embedded server state
-            setState(currentSession.id, xml)
-
-            // Save AI result (no SVG yet - will be captured by browser)
-            addHistory(currentSession.id, xml, "")
-
-            log.info(`Diagram content set successfully`)
+            log.info(`Opened diagram ${diagram.id} in project ${projectId}`)
 
             return {
                 content: [
                     {
                         type: "text",
-                        text: `Diagram content set successfully!\n\nThe diagram is now visible in your browser.\n\nXML length: ${xml.length} characters`,
+                        text: `Diagram opened!\n\nName: ${diagram.name}\nID: ${diagram.id}\nProject: ${projectId}\nContent length: ${diagram.xml.length} chars\n\nThe diagram is now visible in your browser.`,
                     },
                 ],
             }
         } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error)
-            log.error("create_new_diagram failed:", message)
-            return {
-                content: [{ type: "text", text: `Error: ${message}` }],
-                isError: true,
-            }
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
         }
     },
 )
 
-// Tool: edit_diagram
 server.registerTool(
-    "edit_diagram",
+    "get_diagram_xml",
     {
-        description:
-            "Edit the current diagram by ID-based operations (update/add/delete cells).\n\n" +
-            "⚠️ REQUIRED: You MUST call get_diagram BEFORE this tool!\n" +
-            "This fetches the latest state from the browser including any manual user edits.\n" +
-            "Skipping get_diagram WILL cause user's changes to be LOST.\n\n" +
-            "Workflow:\n" +
-            "1. Call get_diagram to see current cell IDs and structure\n" +
-            "2. Use the returned XML to construct your edit operations\n" +
-            "3. Call edit_diagram with your operations\n\n" +
-            "Operations:\n" +
-            "- add: Add a new cell. Provide cell_id (new unique id) and new_xml.\n" +
-            "- update: Replace an existing cell by its id. Provide cell_id and complete new_xml.\n" +
-            "- delete: Remove a cell by its id. Only cell_id is needed.\n\n" +
-            "For add/update, new_xml must be a complete mxCell element including mxGeometry.\n\n" +
-            "Example - Add a rectangle:\n" +
-            '{"operations": [{"operation": "add", "cell_id": "rect-1", "new_xml": "<mxCell id=\\"rect-1\\" value=\\"Hello\\" style=\\"rounded=0;\\" vertex=\\"1\\" parent=\\"1\\"><mxGeometry x=\\"100\\" y=\\"100\\" width=\\"120\\" height=\\"60\\" as=\\"geometry\\"/></mxCell>"}]}\n\n' +
-            "Example - Update a cell:\n" +
-            '{"operations": [{"operation": "update", "cell_id": "3", "new_xml": "<mxCell id=\\"3\\" value=\\"New Label\\" style=\\"rounded=1;\\" vertex=\\"1\\" parent=\\"1\\"><mxGeometry x=\\"100\\" y=\\"100\\" width=\\"120\\" height=\\"60\\" as=\\"geometry\\"/></mxCell>"}]}\n\n' +
-            "Example - Delete a cell:\n" +
-            '{"operations": [{"operation": "delete", "cell_id": "rect-1"}]}',
-        inputSchema: {
-            operations: z
-                .array(
-                    z.object({
-                        operation: z
-                            .enum(["update", "add", "delete"])
-                            .describe(
-                                "Operation to perform: add, update, or delete",
-                            ),
-                        cell_id: z.string().describe("The id of the mxCell"),
-                        new_xml: z
-                            .string()
-                            .optional()
-                            .describe(
-                                "Complete mxCell XML element (required for update/add)",
-                            ),
-                    }),
-                )
-                .describe("Array of operations to apply"),
-        },
+        description: "Get the current diagram XML content.",
+        inputSchema: z.object({}),
+    },
+    async () => {
+        try {
+            if (!currentSession?.projectId || !currentSession?.diagramId) {
+                return { content: [{ type: "text", text: "No diagram is open. Use open_diagram first." }] }
+            }
+
+            const syncRequested = requestSync(currentSession.id)
+            if (syncRequested) {
+                const synced = await waitForSync(currentSession.id)
+                if (!synced) {
+                    log.warn("get_diagram_xml: sync timeout")
+                }
+            }
+
+            currentSession.lastGetDiagramTime = Date.now()
+
+            const browserState = getState(currentSession.id)
+            let xml = ""
+            if (browserState?.xml) {
+                xml = browserState.xml
+                await updateDiagram(currentSession.projectId, {
+                    diagramId: currentSession.diagramId,
+                    xml,
+                })
+            } else {
+                const diagram = await getDiagram(currentSession.projectId, currentSession.diagramId)
+                xml = diagram?.xml || getEmptyDiagramXml()
+            }
+
+            return { content: [{ type: "text", text: `Current diagram XML:\n\n${xml}` }] }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
+        }
+    },
+)
+
+server.registerTool(
+    "update_diagram_xml",
+    {
+        description: "Update the diagram content using cell operations.",
+        inputSchema: z.object({
+            operations: z.array(
+                z.object({
+                    operation: z.enum(["update", "add", "delete"]),
+                    cell_id: z.string(),
+                    new_xml: z.string().optional(),
+                }),
+            ),
+        }),
     },
     async ({ operations }) => {
         try {
-            if (!currentSession) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: No active session. Please call start_session first.",
-                        },
-                    ],
-                    isError: true,
-                }
+            if (!currentSession?.projectId || !currentSession?.diagramId) {
+                return { content: [{ type: "text", text: "No diagram is open. Use open_diagram first." }], isError: true }
             }
 
-            // Enforce workflow: require get_diagram to be called first
             const timeSinceGet = Date.now() - currentSession.lastGetDiagramTime
             if (timeSinceGet > 30000) {
-                // 30 seconds
-                log.warn(
-                    "edit_diagram called without recent get_diagram - rejecting to prevent data loss",
-                )
                 return {
-                    content: [
-                        {
-                            type: "text",
-                            text:
-                                "Error: You must call get_diagram first before edit_diagram.\n\n" +
-                                "This ensures you have the latest diagram state including any manual edits the user made in the browser. " +
-                                "Please call get_diagram, then use that XML to construct your edit operations.",
-                        },
-                    ],
+                    content: [{ type: "text", text: "You must call get_diagram_xml first before update_diagram_xml." }],
                     isError: true,
                 }
             }
 
-            // Fetch latest state from browser
             const browserState = getState(currentSession.id)
-            if (browserState?.xml) {
-                currentSession.xml = browserState.xml
-                log.info("Fetched latest diagram state from browser")
+            let currentXml = browserState?.xml || ""
+            if (!currentXml) {
+                const diagram = await getDiagram(currentSession.projectId, currentSession.diagramId)
+                currentXml = diagram?.xml || getEmptyDiagramXml()
             }
 
-            if (!currentSession.xml) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: No diagram to edit. Please create a diagram first with create_new_diagram.",
-                        },
-                    ],
-                    isError: true,
-                }
+            if (currentXml) {
+                addHistory(currentSession.id, currentXml, browserState?.svg || "")
             }
 
-            log.info(`Editing diagram with ${operations.length} operation(s)`)
-
-            // Save before editing (with cached SVG from browser)
-            addHistory(
-                currentSession.id,
-                currentSession.xml,
-                browserState?.svg || "",
-            )
-
-            // Validate and auto-fix new_xml for each operation
             const validatedOps = operations.map((op) => {
                 if (op.new_xml) {
-                    const { valid, error, fixed, fixes } = validateAndFixXml(
-                        op.new_xml,
-                    )
+                    const { valid, fixed, fixes } = validateAndFixXml(op.new_xml)
                     if (fixed) {
-                        log.info(
-                            `Operation ${op.operation} ${op.cell_id}: XML auto-fixed: ${fixes.join(", ")}`,
-                        )
+                        log.info(`Operation ${op.operation} ${op.cell_id}: XML auto-fixed: ${fixes.join(", ")}`)
                         return { ...op, new_xml: fixed }
-                    }
-                    if (!valid && error) {
-                        log.warn(
-                            `Operation ${op.operation} ${op.cell_id}: XML validation failed: ${error}`,
-                        )
                     }
                 }
                 return op
             })
 
-            // Apply operations
             const { result, errors } = applyDiagramOperations(
-                currentSession.xml,
+                currentXml,
                 validatedOps as DiagramOperation[],
             )
 
-            if (errors.length > 0) {
-                const errorMessages = errors
-                    .map((e) => `${e.type} ${e.cellId}: ${e.message}`)
-                    .join("\n")
-                log.warn(`Edit had ${errors.length} error(s): ${errorMessages}`)
-            }
+            await updateDiagram(currentSession.projectId, {
+                diagramId: currentSession.diagramId,
+                xml: result,
+            })
 
-            // Update state
-            currentSession.xml = result
-            currentSession.version++
-
-            // Push to embedded server
             setState(currentSession.id, result)
-
-            // Save AI result (no SVG yet - will be captured by browser)
             addHistory(currentSession.id, result, "")
 
-            log.info(`Diagram edited successfully`)
+            log.info(`Diagram updated with ${operations.length} operation(s)`)
 
-            const successMsg = `Diagram edited successfully!\n\nApplied ${operations.length} operation(s).`
-            const errorMsg =
-                errors.length > 0
-                    ? `\n\nWarnings:\n${errors.map((e) => `- ${e.type} ${e.cellId}: ${e.message}`).join("\n")}`
-                    : ""
-
-            return {
-                content: [
-                    {
-                        type: "text",
-                        text: successMsg + errorMsg,
-                    },
-                ],
+            let msg = `Diagram updated successfully!\n\nApplied ${operations.length} operation(s).`
+            if (errors.length > 0) {
+                msg += `\n\nWarnings:\n${errors.map((e) => `- ${e.type} ${e.cellId}: ${e.message}`).join("\n")}`
             }
+
+            return { content: [{ type: "text", text: msg }] }
         } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error)
-            log.error("edit_diagram failed:", message)
-            return {
-                content: [{ type: "text", text: `Error: ${message}` }],
-                isError: true,
-            }
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
         }
     },
 )
 
-// Tool: get_diagram
 server.registerTool(
-    "get_diagram",
+    "replace_diagram_xml",
     {
-        description:
-            "Get the current diagram XML (fetches latest from browser, including user's manual edits). " +
-            "Call this BEFORE edit_diagram if you need to update or delete existing elements, " +
-            "so you can see the current cell IDs and structure.",
+        description: "Replace the entire diagram content.",
+        inputSchema: z.object({
+            xml: z.string().describe("Complete mxGraphModel XML content"),
+        }),
     },
-    async () => {
+    async ({ xml }) => {
         try {
-            if (!currentSession) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: No active session. Please call start_session first.",
-                        },
-                    ],
-                    isError: true,
-                }
+            if (!currentSession?.projectId || !currentSession?.diagramId) {
+                return { content: [{ type: "text", text: "No diagram is open. Use open_diagram first." }], isError: true }
             }
 
-            // Request browser to push fresh state and wait for it
-            const syncRequested = requestSync(currentSession.id)
-            if (syncRequested) {
-                const synced = await waitForSync(currentSession.id)
-                if (!synced) {
-                    log.warn("get_diagram: sync timeout - state may be stale")
-                }
+            let fixedXml = xml
+            const { valid, error, fixed, fixes } = validateAndFixXml(fixedXml)
+            if (fixed) {
+                fixedXml = fixed
+                log.info(`XML auto-fixed: ${fixes.join(", ")}`)
+            }
+            if (!valid && error) {
+                return { content: [{ type: "text", text: `XML validation failed: ${error}` }], isError: true }
             }
 
-            // Mark that get_diagram was called (for edit_diagram workflow check)
-            currentSession.lastGetDiagramTime = Date.now()
-
-            // Fetch latest state from browser
             const browserState = getState(currentSession.id)
-            if (browserState?.xml) {
-                currentSession.xml = browserState.xml
+            if (currentSession && browserState?.xml) {
+                addHistory(currentSession.id, browserState.xml, browserState.svg || "")
             }
 
-            if (!currentSession.xml) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "No diagram exists yet. Use create_new_diagram to create one.",
-                        },
-                    ],
-                }
-            }
+            await updateDiagram(currentSession!.projectId, {
+                diagramId: currentSession!.diagramId,
+                xml: fixedXml,
+            })
+
+            setState(currentSession!.id, fixedXml)
+            addHistory(currentSession!.id, fixedXml, "")
+
+            log.info(`Diagram replaced, ${fixedXml.length} chars`)
 
             return {
-                content: [
-                    {
-                        type: "text",
-                        text: `Current diagram XML:\n\n${currentSession.xml}`,
-                    },
-                ],
+                content: [{ type: "text", text: `Diagram replaced successfully!\n\nContent length: ${fixedXml.length} chars` }],
             }
         } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error)
-            log.error("get_diagram failed:", message)
-            return {
-                content: [{ type: "text", text: `Error: ${message}` }],
-                isError: true,
-            }
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
         }
     },
 )
 
-// Tool: export_diagram
 server.registerTool(
-    "export_diagram",
+    "export_diagram_file",
     {
-        description:
-            "Export the current diagram to a file. Supports .drawio (XML), .png, and .svg formats. " +
-            "The format is auto-detected from the file extension, or can be specified explicitly.",
-        inputSchema: {
-            path: z
-                .string()
-                .describe(
-                    "File path to save the diagram (e.g., ./diagram.drawio, ./diagram.png, ./diagram.svg)",
-                ),
-            format: z
-                .enum(["drawio", "png", "svg"])
-                .optional()
-                .describe(
-                    "Export format. If omitted, detected from file extension. Defaults to drawio.",
-                ),
-        },
+        description: "Export the current diagram to a file.",
+        inputSchema: z.object({
+            path: z.string().describe("File path to save"),
+            format: z.enum(["drawio", "png", "svg"]).optional().describe("Export format"),
+        }),
     },
     async ({ path, format }) => {
         try {
-            if (!currentSession) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: No active session. Please call start_session first.",
-                        },
-                    ],
-                    isError: true,
-                }
-            }
-
-            // Fetch latest state
-            const browserState = getState(currentSession.id)
-            if (browserState?.xml) {
-                currentSession.xml = browserState.xml
-            }
-
-            if (!currentSession.xml) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: No diagram to export. Please create a diagram first.",
-                        },
-                    ],
-                    isError: true,
-                }
+            if (!currentSession?.projectId || !currentSession?.diagramId) {
+                return { content: [{ type: "text", text: "No diagram is open. Use open_diagram first." }], isError: true }
             }
 
             const fs = await import("node:fs/promises")
             const nodePath = await import("node:path")
 
-            // Detect format from extension if not specified
+            const diagram = await getDiagram(currentSession.projectId, currentSession.diagramId)
+            if (!diagram) {
+                return { content: [{ type: "text", text: "Diagram not found" }], isError: true }
+            }
+
             const ext = nodePath.extname(path).toLowerCase()
-            const detectedFormat =
-                format ||
-                (ext === ".png" ? "png" : ext === ".svg" ? "svg" : "drawio")
+            const detectedFormat = format || (ext === ".png" ? "png" : ext === ".svg" ? "svg" : "drawio")
 
-            // Original .drawio export path (unchanged logic)
-            if (detectedFormat === "drawio") {
-                let filePath = path
-                if (!filePath.endsWith(".drawio")) {
-                    filePath = `${filePath}.drawio`
-                }
-                const absolutePath = nodePath.resolve(filePath)
-                await fs.writeFile(absolutePath, currentSession.xml, "utf-8")
-                log.info(`Diagram exported to ${absolutePath}`)
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: `Diagram exported successfully!\n\nFile: ${absolutePath}\nSize: ${currentSession.xml.length} characters`,
-                        },
-                    ],
-                }
-            }
-
-            // PNG or SVG: request browser to export via iframe
             let filePath = path
-            if (ext !== `.${detectedFormat}`) {
-                if (ext === ".drawio" || ext === ".png" || ext === ".svg") {
-                    filePath = filePath.slice(0, -ext.length)
-                }
-                filePath = `${filePath}.${detectedFormat}`
+            if (detectedFormat === "drawio" && !filePath.endsWith(".drawio")) {
+                filePath = `${filePath}.drawio`
             }
+
             const absolutePath = nodePath.resolve(filePath)
+
+            if (detectedFormat === "drawio") {
+                await fs.writeFile(absolutePath, diagram.xml, "utf-8")
+                const stat = await fs.stat(absolutePath)
+                return {
+                    content: [{ type: "text", text: `Diagram exported!\n\nFile: ${absolutePath}\nSize: ${stat.size} bytes` }],
+                }
+            }
 
             const state = getState(currentSession.id)
             if (!state) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: Session state not found. Is the browser open?",
-                        },
-                    ],
-                    isError: true,
-                }
+                return { content: [{ type: "text", text: "Session state not found. Is the browser open?" }], isError: true }
             }
+
             state.exportFormat = detectedFormat as "png" | "svg"
             state.exportData = undefined
 
-            // Wait for browser to produce the export data
             const timeoutMs = 10000
             const start = Date.now()
             while (Date.now() - start < timeoutMs) {
                 if (state.exportData) break
                 await new Promise((r) => setTimeout(r, 200))
             }
+
             const exportData = state.exportData as string | undefined
             state.exportData = undefined
             state.exportFormat = undefined
 
             if (!exportData) {
-                return {
-                    content: [
-                        {
-                            type: "text",
-                            text: "Error: Export timed out. Make sure the browser tab is open and the diagram is loaded.",
-                        },
-                    ],
-                    isError: true,
-                }
+                return { content: [{ type: "text", text: "Export timed out. Make sure the browser is open." }], isError: true }
             }
 
-            // Decode and write
             if (detectedFormat === "png") {
-                const base64 = exportData.replace(
-                    /^data:image\/png;base64,/,
-                    "",
-                )
+                const base64 = exportData.replace(/^data:image\/png;base64,/, "")
                 await fs.writeFile(absolutePath, Buffer.from(base64, "base64"))
             } else {
                 let svgContent = exportData
                 if (svgContent.startsWith("data:image/svg+xml;base64,")) {
-                    const base64 = svgContent.replace(
-                        /^data:image\/svg\+xml;base64,/,
-                        "",
-                    )
+                    const base64 = svgContent.replace(/^data:image\/svg\+xml;base64,/, "")
                     svgContent = Buffer.from(base64, "base64").toString("utf-8")
                 }
                 await fs.writeFile(absolutePath, svgContent, "utf-8")
             }
 
             const stat = await fs.stat(absolutePath)
-            log.info(
-                `Diagram exported to ${absolutePath} (${detectedFormat}, ${stat.size} bytes)`,
-            )
             return {
-                content: [
-                    {
-                        type: "text",
-                        text: `Diagram exported successfully!\n\nFile: ${absolutePath}\nFormat: ${detectedFormat}\nSize: ${stat.size} bytes`,
-                    },
-                ],
+                content: [{ type: "text", text: `Diagram exported!\n\nFile: ${absolutePath}\nFormat: ${detectedFormat}\nSize: ${stat.size} bytes` }],
             }
         } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error)
-            log.error("export_diagram failed:", message)
-            return {
-                content: [{ type: "text", text: `Error: ${message}` }],
-                isError: true,
-            }
+            const message = error instanceof Error ? error.message : String(error)
+            return { content: [{ type: "text", text: `Error: ${message}` }], isError: true }
         }
     },
 )
 
-// Graceful shutdown handler
+server.registerTool(
+    "get_shape_library",
+    {
+        description: "Get the shape library documentation for draw.io.",
+        inputSchema: z.object({
+            library: z.string().optional().describe("Library name (aws4, azure2, gcp2, etc.)"),
+        }),
+    },
+    async ({ library }) => {
+        const libs: Record<string, string> = {
+            aws4: "AWS 2025 Icon Library",
+            azure2: "Azure Icon Library",
+            gcp2: "Google Cloud Platform Icon Library",
+            flowchart: "Basic flowchart shapes",
+            bpmn: "BPMN 2.0 shapes",
+        }
+        const lib = library?.toLowerCase() || ""
+        const content = libs[lib] || `Available: ${Object.keys(libs).join(", ")}`
+        return { content: [{ type: "text", text: content }] }
+    },
+)
+
 let isShuttingDown = false
 function gracefulShutdown(reason: string) {
     if (isShuttingDown) return
@@ -727,28 +782,20 @@ function gracefulShutdown(reason: string) {
     process.exit(0)
 }
 
-// Handle stdin close (primary method - works on all platforms including Windows)
 process.stdin.on("close", () => gracefulShutdown("stdin closed"))
 process.stdin.on("end", () => gracefulShutdown("stdin ended"))
-
-// Handle signals (may not work reliably on Windows)
 process.on("SIGINT", () => gracefulShutdown("SIGINT"))
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"))
-
-// Handle broken pipe (writing to closed stdout)
-process.stdout.on("error", (err) => {
+process.stdout.on("error", (err: { code?: string }) => {
     if (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED") {
         gracefulShutdown("stdout error")
     }
 })
 
-// Start the MCP server
 async function main() {
-    log.info("Starting MCP server for Next AI Draw.io (embedded mode)...")
-
+    log.info("Starting Diagram Tool Platform MCP Server v0.3.0...")
     const transport = new StdioServerTransport()
     await server.connect(transport)
-
     log.info("MCP server running on stdio")
 }
 

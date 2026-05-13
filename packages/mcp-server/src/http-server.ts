@@ -90,10 +90,12 @@ interface SessionState {
     xml: string
     version: number
     lastUpdated: Date
-    svg?: string // Cached SVG from last browser save
-    syncRequested?: number // Timestamp when sync requested, cleared when browser responds
-    exportFormat?: "png" | "svg" // Set by MCP tool to request browser export
-    exportData?: string // Base64/SVG data returned by browser after export
+    svg?: string
+    syncRequested?: number
+    exportFormat?: "png" | "svg"
+    exportData?: string
+    projectId?: string
+    diagramId?: string
 }
 
 export const stateStore = new Map<string, SessionState>()
